@@ -42,7 +42,15 @@ PM> Install-Package ScyllaDBCSharpDriver
 
 - Shard awarness
 - Tablet awareness
+- Experimental tablet leader awareness for prepared statements in globally consistent keyspaces
 - LWT prepared statements metadata mark
+
+For globally consistent keyspaces with V2 tablet routing, `TokenAwarePolicy` prefers the cached
+tablet leader for consistency levels other than `ONE` or `LOCAL_ONE`, within the hosts allowed by
+its child policy.
+Requests at `ONE` or `LOCAL_ONE`, including writes, continue to use normal replica routing.
+Lightweight transactions retain their existing replica order.
+The driver does not parse CQL to classify requests. Batch leader routing is not supported.
 
 ## Documentation
 
