@@ -37,6 +37,36 @@ namespace Cassandra.Tests
             Assert.AreEqual(fatal, Utils.IsFatalException(aggregate));
         }
 
+        [TestCase(12, false)]
+        [TestCase(24, false)]
+        [TestCase(12, true)]
+        [TestCase(24, true)]
+        public void IsFatalException_Should_NotExpandSharedAggregates(int depth, bool fatal)
+        {
+            Exception graph = fatal ? new OutOfMemoryException() : new InvalidOperationException();
+            for (var i = 0; i < depth; i++)
+            {
+                graph = new AggregateException(graph, graph);
+            }
+
+            Utils.IsFatalException(new AggregateException(new InvalidOperationException()));
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var actual = Utils.IsFatalException(graph);
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.AreEqual(fatal, actual);
+            Assert.Less(allocated, 128 * 1024, "Classification must visit graph identities without unfolding repeated edges.");
+        }
+
+        [Test]
+        public void IsFatalException_Should_KeepOrdinaryWrappersOpaque()
+        {
+            Assert.IsFalse(Utils.IsFatalException(null));
+            Assert.IsFalse(Utils.IsFatalException(new InvalidOperationException("ordinary", new OutOfMemoryException())));
+            Assert.IsFalse(Utils.IsFatalException(new AggregateException(
+                new InvalidOperationException("ordinary", new OutOfMemoryException()))));
+            Assert.IsTrue(Utils.IsFatalException(new AggregateException(new BadImageFormatException())));
+        }
+
         [Test]
         public void ReadAllBytes_Should_ReadFromNonzeroPosition()
         {

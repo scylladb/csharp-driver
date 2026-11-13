@@ -28,6 +28,8 @@ namespace Cassandra.Connections
     /// </summary>
     internal sealed class ConnectionFailure : Exception
     {
+        internal const string DiagnosticMessage = "Connection failed.";
+
         public ConnectionFailure(
             Exception preferredError,
             IEnumerable<Exception> supersededConnectionErrors,
@@ -61,7 +63,7 @@ namespace Cassandra.Connections
         private static string GetMessage(Exception preferredError)
         {
             ArgumentNullException.ThrowIfNull(preferredError);
-            return "Connection failed. Preferred error: " + preferredError.Message;
+            return DiagnosticMessage + " Preferred error: " + preferredError.Message;
         }
 
         private static IReadOnlyList<Exception> ToArray(IEnumerable<Exception> errors)
