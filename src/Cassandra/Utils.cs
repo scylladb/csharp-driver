@@ -36,14 +36,42 @@ namespace Cassandra
         /// </summary>
         public static bool IsFatalException(Exception ex)
         {
+            if (ex is AggregateException aggregate)
+            {
+                var pending = new Stack<AggregateException>();
+                var visited = new HashSet<AggregateException>(ReferenceEqualityComparer.Instance);
+                pending.Push(aggregate);
+                while (pending.Count > 0)
+                {
+                    var current = pending.Pop();
+                    if (!visited.Add(current))
+                    {
+                        continue;
+                    }
+
+                    // Classification depends on distinct causes, not repeated paths to a shared cause.
+                    foreach (var cause in current.InnerExceptions)
+                    {
+                        if (cause is AggregateException nested)
+                        {
+                            pending.Push(nested);
+                        }
+                        else if (IsFatalException(cause))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                return false;
+            }
+
             return ex is OutOfMemoryException ||
                    ex is StackOverflowException ||
                    ex is ThreadAbortException ||
                    ex is AccessViolationException ||
                    ex is AppDomainUnloadedException ||
-                   ex is BadImageFormatException ||
-                   (ex is AggregateException aggregateException &&
-                    aggregateException.Flatten().InnerExceptions.Any(IsFatalException));
+                   ex is BadImageFormatException;
         }
 
         /// <summary>
