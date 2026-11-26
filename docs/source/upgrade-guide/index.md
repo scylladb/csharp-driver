@@ -787,30 +787,23 @@ transactions don't serialize across datacenters. Set the local datacenter to kee
 requests in one datacenter:
 
 ```csharp
-// With the default load balancing policy
-Cluster.Builder()
-       .AddContactPoint("127.0.0.1")
-       .WithLocalDatacenter("datacenter1")
-       .Build();
-
-// With a configured policy
 Cluster.Builder()
        .AddContactPoint("127.0.0.1")
        .WithLoadBalancingPolicy(Policies.NewDefaultLoadBalancingPolicy("datacenter1"))
        .Build();
 ```
 
-`Builder.WithLocalDatacenter()` only applies to the default load balancing policy, which
-the driver uses when no policy is configured with `WithLoadBalancingPolicy()` or in the
-default execution profile. When a policy is configured, the driver logs a warning and
-ignores the local datacenter.
+The local datacenter is set on the load balancing policy only, so that it's set in one
+place.
 
 A local datacenter that matches no node no longer throws an `ArgumentException` when the
 cluster connects: the driver logs a warning, and requests using the policy fail with a
 `NoHostAvailableException`, unless some nodes have no known datacenter, which the policy
-treats as local. When it's the policy of the default execution profile, connecting with
-a keyspace, as in `cluster.Connect("ks")`, fails too, with the same exception: the
-session borrows a connection when it connects, to fail fast. The warnings only look into
+treats as local, or the policy has `DatacenterFailover`, described below, which sends
+them to the other datacenters. When it's the policy of the default execution profile,
+connecting with a keyspace, as in `cluster.Connect("ks")`, fails too, with the same
+exception, unless the policy fails over: the session borrows a connection when it
+connects, to fail fast. The warnings only look into
 the driver's own wrapper policies, so a policy of your own that wraps another one gets
 none.
 
@@ -822,6 +815,49 @@ or keep it as a method of their own. A policy that read the nodes from the clust
 was initialized with reads them from the `MetadataSnapshot` that `Pick()` and
 `Fallback()` receive instead. A policy that wraps another one no longer passes the call
 on.
+
+### `DefaultLoadBalancingPolicy` options
+
+`DefaultLoadBalancingPolicy` takes a `DefaultLoadBalancingPolicyOptions`. It used to
+wrap a `TokenAwarePolicy` with a `DCAwareRoundRobinPolicy` or a `RoundRobinPolicy`, and
+now builds its query plans itself. With the default options, its plans are the same as
+those of that chain with the same local datacenter; without one, they contain every
+datacenter, as described above.
+
+```csharp
+var policy = new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions
+{
+    LocalDatacenter = "dc1",
+    LocalRack = "rack1",
+    DatacenterFailover = true
+});
+```
+
+- `LocalDatacenter`: as the constructor that takes a local datacenter, which stays. A
+  call that passes a literal `null` to it, `new DefaultLoadBalancingPolicy(null)`, no
+  longer compiles, since `null` also converts to the options: use
+  `Policies.DefaultLoadBalancingPolicy`, or pass `(string)null`.
+- `LocalRack`, new: the plans use the replicas and nodes of the local rack before the
+  other ones of the local datacenter, except for lightweight transactions, which keep
+  the order of the replica set to limit Paxos contention. It requires a local
+  datacenter.
+- `DatacenterFailover`, new and off by default: the plans contain the nodes of the other
+  datacenters, their replicas after the local replicas and their other nodes after the
+  local ones, whatever the consistency level. A local consistency level, such as
+  `LocalQuorum`, then applies to the datacenter of the node that coordinates the
+  request, which can be another one.
+- `TokenAware` and `ShuffleReplicas`, on by default, as the policy always behaved: they
+  can now be turned off. Without shuffling, the replicas are tried in the order of the
+  cluster's replica set within each location group: the replicas of the local rack still
+  come first.
+
+`DefaultLoadBalancingPolicy` is sealed: a class that derived from it implements
+`ILoadBalancingPolicy` instead, delegating to a `DefaultLoadBalancingPolicy` if needed.
+
+When it connects, the driver also warns when the local rack of a policy matches no node
+of its local datacenter. The driver configuration report reports a local rack as a rack
+preference, the replicas' order without shuffling as `replica-set`, datacenter failover
+as a fallback to the other nodes, and a policy without token awareness as custom.
 
 ### `ExecuteAsync` returns `AsyncRowSet`
 

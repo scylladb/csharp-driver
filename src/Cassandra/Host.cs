@@ -107,6 +107,14 @@ namespace Cassandra
         public string Rack { get; private set; }
 
         /// <summary>
+        /// Incremented whenever a host gets another datacenter or rack, without becoming a new host: the version a
+        /// cached grouping of hosts by location was built at tells whether it's still current.
+        /// </summary>
+        internal static long LocationVersion => Interlocked.Read(ref Host._locationVersion);
+
+        private static long _locationVersion;
+
+        /// <summary>
         /// The Cassandra version the host is running.
         /// <remarks>
         /// The value returned can be null if the information is unavailable.
@@ -195,8 +203,14 @@ namespace Cassandra
             }
 
             AdvertisedPort ??= advertisedPort;
-            Datacenter = row.GetValue<string>("data_center");
-            Rack = row.GetValue<string>("rack");
+            var datacenter = row.GetValue<string>("data_center");
+            var rack = row.GetValue<string>("rack");
+            if (datacenter != Datacenter || rack != Rack)
+            {
+                Datacenter = datacenter;
+                Rack = rack;
+                Interlocked.Increment(ref Host._locationVersion);
+            }
             Tokens = row.GetValue<IEnumerable<string>>("tokens") ?? new string[0];
 
             if (row.ContainsColumn("native_port"))

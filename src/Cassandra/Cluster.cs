@@ -344,9 +344,9 @@ namespace Cassandra
 
         /// <summary>
         /// Returns the warnings for <paramref name="policies"/>: a default policy without a local datacenter while
-        /// the hosts are in more than one, which then uses the hosts of every datacenter, or a datacenter aware policy
-        /// whose local datacenter matches no host. Only the driver's own wrapper policies are looked into, up to
-        /// <see cref="LoadBalancingPolicyChain.MaxLength"/> policies deep.
+        /// the hosts are in more than one, which then uses the hosts of every datacenter, a policy whose local
+        /// datacenter matches no host, or whose local rack matches no host of its local datacenter. Only the driver's
+        /// own wrapper policies are looked into, up to <see cref="LoadBalancingPolicyChain.MaxLength"/> policies deep.
         /// </summary>
         internal static IEnumerable<string> LocalDatacenterWarnings(
             IEnumerable<Host> hosts, IEnumerable<ILoadBalancingPolicy> policies)
@@ -357,13 +357,23 @@ namespace Cassandra
             var available = datacenters.Count == 0 ? "none" : string.Join(", ", datacenters);
             var withoutLocalDc = false;
             var localDcs = new HashSet<string>();
+            var localRacks = new HashSet<PolicyLocation>();
+            var withFailover = new HashSet<string>();
+            var withoutFailover = new HashSet<string>();
             foreach (var policy in policies)
             {
                 var chain = LoadBalancingPolicyChain.Of(policy, out _);
-                var dcAware = LoadBalancingPolicyChain.FindDatacenterAware(chain);
-                if (dcAware != null)
+                var location = LoadBalancingPolicyChain.FindLocation(chain);
+                if (location != null)
                 {
-                    localDcs.Add(dcAware.LocalDc);
+                    localDcs.Add(location.Datacenter);
+                    var failover = chain.OfType<DefaultLoadBalancingPolicy>().Any(p => p.Options.DatacenterFailover);
+                    (failover ? withFailover : withoutFailover).Add(location.Datacenter);
+
+                    if (location.Rack != null)
+                    {
+                        localRacks.Add(location);
+                    }
                 }
                 else if (chain.Any(p => p is DefaultLoadBalancingPolicy))
                 {
@@ -374,18 +384,52 @@ namespace Cassandra
             if (withoutLocalDc && datacenters.Count > 1)
             {
                 yield return "A DefaultLoadBalancingPolicy has no local datacenter, so it uses the nodes of every " +
-                             $"datacenter: {available}. To only use the nodes of one, set it with " +
-                             "Builder.WithLocalDatacenter() when the driver uses its default policy, or create the " +
-                             "policy with Policies.NewDefaultLoadBalancingPolicy().";
+                             $"datacenter: {available}. To only use the nodes of one, create the policy with a " +
+                             "local datacenter, for instance with Policies.NewDefaultLoadBalancingPolicy().";
             }
 
             foreach (var localDc in localDcs.Where(dc => !datacenters.Contains(dc)))
             {
-                var consequence = hasHostsWithoutDatacenter
-                    ? "so requests using it only go to the nodes whose datacenter is unknown"
-                    : "so requests using it fail with a NoHostAvailableException";
+                var withoutFailoverOutcome = hasHostsWithoutDatacenter
+                    ? "only go to the nodes whose datacenter is unknown"
+                    : "fail with a NoHostAvailableException";
+
+                // A policy with datacenter failover goes on to the nodes of the other datacenters
+                var withFailoverOutcome = hasHostsWithoutDatacenter
+                    ? "go to the nodes whose datacenter is unknown, then to the nodes of the other datacenters"
+                    : "go to the nodes of the other datacenters";
+                string consequence;
+                if (!withFailover.Contains(localDc))
+                {
+                    consequence = $"so requests using it {withoutFailoverOutcome}";
+                }
+                else if (!withoutFailover.Contains(localDc))
+                {
+                    consequence = $"so requests using it {withFailoverOutcome}, since it fails over";
+                }
+                else
+                {
+                    consequence = $"so requests using a policy without datacenter failover {withoutFailoverOutcome}, " +
+                                  $"and those using one with failover {withFailoverOutcome}";
+                }
+
                 yield return $"The local datacenter {localDc} of a load balancing policy doesn't match any node, " +
                              $"{consequence}. Available datacenters: {available}.";
+            }
+
+            foreach (var location in localRacks.Where(l => datacenters.Contains(l.Datacenter)))
+            {
+                var racks = hostList.Where(h => h.Datacenter == location.Datacenter && h.Rack != null)
+                                    .Select(h => h.Rack)
+                                    .Distinct()
+                                    .ToList();
+                if (!racks.Contains(location.Rack))
+                {
+                    var availableRacks = racks.Count == 0 ? "none" : string.Join(", ", racks);
+                    yield return $"The local rack {location.Rack} of a load balancing policy doesn't match any node " +
+                                 $"of its local datacenter {location.Datacenter}, so it uses the nodes of the " +
+                                 $"datacenter without a rack preference. Available racks: {availableRacks}.";
+                }
             }
         }
 

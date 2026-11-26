@@ -82,6 +82,75 @@ namespace Cassandra.Tests.Policies
         }
 
         [Test]
+        public void Should_Warn_That_Requests_Go_To_The_Other_Datacenters_When_A_Policy_Fails_Over()
+        {
+            var policy = new DefaultLoadBalancingPolicy(
+                new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc3", DatacenterFailover = true });
+
+            var warnings = Cluster.LocalDatacenterWarnings(TwoDatacenters, new ILoadBalancingPolicy[] { policy })
+                                  .ToList();
+
+            Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
+            Assert.IsTrue(warnings[0].Contains("doesn't match any node"), warnings[0]);
+            Assert.IsTrue(warnings[0].Contains("go to the nodes of the other datacenters"), warnings[0]);
+            Assert.IsFalse(warnings[0].Contains("NoHostAvailableException"), warnings[0]);
+        }
+
+        [Test]
+        public void Should_Warn_About_Both_Outcomes_When_Policies_With_The_Same_Local_Datacenter_Differ_On_Failover()
+        {
+            var policies = new ILoadBalancingPolicy[]
+            {
+                new DefaultLoadBalancingPolicy(
+                    new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc3", DatacenterFailover = true }),
+                new DefaultLoadBalancingPolicy("dc3")
+            };
+
+            var warnings = Cluster.LocalDatacenterWarnings(TwoDatacenters, policies).ToList();
+
+            Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
+            Assert.IsTrue(
+                warnings[0].Contains("a policy without datacenter failover fail with a NoHostAvailableException"),
+                warnings[0]);
+            Assert.IsTrue(
+                warnings[0].Contains("those using one with failover go to the nodes of the other datacenters"),
+                warnings[0]);
+        }
+
+        [Test]
+        public void Should_Warn_When_The_Local_Rack_Matches_No_Node_Of_The_Local_Datacenter()
+        {
+            // rack2 exists, but only in dc2
+            var hosts = new[]
+            {
+                TestHelper.CreateHost("127.0.0.1", "dc1", "rack1"),
+                TestHelper.CreateHost("127.0.0.2", "dc2", "rack2")
+            };
+            var policy = new DefaultLoadBalancingPolicy(
+                new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc1", LocalRack = "rack2" });
+
+            var warnings = Cluster.LocalDatacenterWarnings(hosts, new ILoadBalancingPolicy[] { policy }).ToList();
+
+            Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
+            Assert.IsTrue(warnings[0].Contains("The local rack rack2"), warnings[0]);
+            Assert.IsTrue(warnings[0].Contains("Available racks: rack1."), warnings[0]);
+        }
+
+        [Test]
+        public void Should_Not_Warn_When_The_Local_Rack_Matches_A_Node()
+        {
+            var hosts = new[]
+            {
+                TestHelper.CreateHost("127.0.0.1", "dc1", "rack1"),
+                TestHelper.CreateHost("127.0.0.2", "dc1", "rack2")
+            };
+            var policy = new DefaultLoadBalancingPolicy(
+                new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc1", LocalRack = "rack2" });
+
+            CollectionAssert.IsEmpty(Cluster.LocalDatacenterWarnings(hosts, new ILoadBalancingPolicy[] { policy }));
+        }
+
+        [Test]
         public void Should_Warn_That_Only_Nodes_Without_Datacenter_Are_Used_When_The_Local_Datacenter_Matches_No_Node()
         {
             // The policy treats a node whose datacenter is unknown as local
@@ -179,70 +248,12 @@ namespace Cassandra.Tests.Policies
         }
 
         [Test]
-        public void WithLocalDatacenter_Should_Set_The_Local_Datacenter_Of_The_Default_Policy()
-        {
-            var policy = Cluster.Builder().AddContactPoint("127.0.0.1").WithLocalDatacenter("dc1")
-                                .GetConfiguration().Policies.LoadBalancingPolicy;
-
-            Assert.IsInstanceOf<DefaultLoadBalancingPolicy>(policy);
-            Assert.AreEqual("dc1", LoadBalancingPolicyChain.FindDatacenterAware(policy).LocalDc);
-        }
-
-        [Test]
-        public void Default_Policy_Should_Have_No_Local_Datacenter_Without_WithLocalDatacenter()
+        public void Default_Policy_Should_Have_No_Local_Datacenter()
         {
             var policy = Cluster.Builder().AddContactPoint("127.0.0.1").GetConfiguration().Policies.LoadBalancingPolicy;
 
             Assert.IsInstanceOf<DefaultLoadBalancingPolicy>(policy);
-            Assert.IsNull(LoadBalancingPolicyChain.FindDatacenterAware(policy));
-        }
-
-        [Test]
-        public void WithLocalDatacenter_Should_Not_Change_A_Configured_Policy_And_Warn()
-        {
-            var configured = new RoundRobinPolicy();
-            ILoadBalancingPolicy policy = null;
-
-            var warnings = LocalDatacenterTests.CaptureWarnings(() =>
-                policy = Cluster.Builder().AddContactPoint("127.0.0.1").WithLoadBalancingPolicy(configured)
-                                .WithLocalDatacenter("dc1").GetConfiguration().Policies.LoadBalancingPolicy);
-
-            Assert.AreSame(configured, policy);
-            Assert.AreEqual(1, warnings.Count(w => w.Contains("Builder.WithLocalDatacenter")), string.Join("\n", warnings));
-        }
-
-        [Test]
-        public void WithLocalDatacenter_Should_Not_Change_The_Policy_Of_The_Default_Execution_Profile_And_Warn()
-        {
-            var configured = new RoundRobinPolicy();
-            ILoadBalancingPolicy policy = null;
-
-            var warnings = LocalDatacenterTests.CaptureWarnings(() =>
-                policy = Cluster.Builder().AddContactPoint("127.0.0.1").WithLocalDatacenter("dc1")
-                                .WithExecutionProfiles(opt => opt.WithProfile(
-                                    Configuration.DefaultExecutionProfileName,
-                                    profile => profile.WithLoadBalancingPolicy(configured)))
-                                .GetConfiguration().Policies.LoadBalancingPolicy);
-
-            Assert.AreSame(configured, policy);
-            Assert.AreEqual(1, warnings.Count(w => w.Contains("Builder.WithLocalDatacenter")), string.Join("\n", warnings));
-        }
-
-        [Test]
-        public void WithLocalDatacenter_Should_Not_Warn_When_No_Policy_Is_Configured()
-        {
-            var warnings = LocalDatacenterTests.CaptureWarnings(() =>
-                Cluster.Builder().AddContactPoint("127.0.0.1").WithLocalDatacenter("dc1").GetConfiguration());
-
-            Assert.IsFalse(warnings.Any(w => w.Contains("Builder.WithLocalDatacenter")), string.Join("\n", warnings));
-        }
-
-        [Test]
-        [TestCase(null)]
-        [TestCase("")]
-        public void WithLocalDatacenter_Should_Reject_A_Missing_Name(string localDatacenter)
-        {
-            Assert.Throws<ArgumentException>(() => Cluster.Builder().WithLocalDatacenter(localDatacenter));
+            Assert.IsNull(LoadBalancingPolicyChain.FindLocation(policy));
         }
 
         private static string[] CaptureWarnings(Action action)

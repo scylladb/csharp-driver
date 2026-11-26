@@ -292,7 +292,7 @@ namespace Cassandra.IntegrationTests.Core
             using (var testCluster = SimulacronCluster.CreateNew(new SimulacronOptions { Nodes = $"{nodeLength},3" }))
             using (var cluster = ClusterBuilder()
                                         .AddContactPoint(testCluster.InitialContactPoint)
-                                        .WithLocalDatacenter("dc1")
+                                        .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy("dc1"))
                                         .WithPoolingOptions(poolingOptions).Build())
             {
                 var session = await cluster.ConnectAsync().ConfigureAwait(false);
