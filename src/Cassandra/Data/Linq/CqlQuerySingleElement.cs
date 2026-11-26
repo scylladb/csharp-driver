@@ -19,6 +19,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Cassandra.Helpers;
 using Cassandra.Tasks;
 
 namespace Cassandra.Data.Linq
@@ -62,14 +63,14 @@ namespace Cassandra.Data.Linq
         /// A token to stop the operation; the task is then cancelled. It stops waiting for the preparation of the
         /// query, which continues, and stops the request as
         /// <see cref="ISession.ExecuteAsync(IStatement, CancellationToken)"/> does: a request already written can't be
-        /// recalled, so the node still runs it, and a write may still be applied. The token doesn't apply to the
-        /// following pages, which are read when the first page is empty but has a paging state: cancelling then doesn't
-        /// cancel the task.
+        /// recalled, so the node still runs it, and a write may still be applied.
+        /// The token also applies to the following pages, which are read asynchronously when the first page doesn't
+        /// settle the result, for instance when it's empty but has a paging state.
         /// </param>
         public new async Task<TEntity> ExecuteAsync(CancellationToken cancellationToken = default)
         {
             var rs = await base.ExecuteAsync(cancellationToken).ConfigureAwait(false);
-            return rs.FirstOrDefault();
+            return await AsyncEnumerableHelpers.FirstOrDefaultAsync(rs, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -81,15 +82,15 @@ namespace Cassandra.Data.Linq
         /// A token to stop the operation; the task is then cancelled. It stops waiting for the preparation of the
         /// query, which continues, and stops the request as
         /// <see cref="ISession.ExecuteAsync(IStatement, CancellationToken)"/> does: a request already written can't be
-        /// recalled, so the node still runs it, and a write may still be applied. The token doesn't apply to the
-        /// following pages, which are read when the first page is empty but has a paging state: cancelling then doesn't
-        /// cancel the task.
+        /// recalled, so the node still runs it, and a write may still be applied.
+        /// The token also applies to the following pages, which are read asynchronously when the first page doesn't
+        /// settle the result, for instance when it's empty but has a paging state.
         /// </param>
         public new async Task<TEntity> ExecuteAsync(
             string executionProfile, CancellationToken cancellationToken = default)
         {
             var rs = await base.ExecuteAsync(executionProfile, cancellationToken).ConfigureAwait(false);
-            return rs.FirstOrDefault();
+            return await AsyncEnumerableHelpers.FirstOrDefaultAsync(rs, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
