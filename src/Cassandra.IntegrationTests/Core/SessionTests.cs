@@ -316,12 +316,12 @@ namespace Cassandra.IntegrationTests.Core
 
         private class DistanceChangingLbp : ILoadBalancingPolicy
         {
-            private readonly RoundRobinPolicy _childPolicy;
+            private readonly ILoadBalancingPolicy _childPolicy;
             private volatile Host _ignoredHost;
 
             public DistanceChangingLbp()
             {
-                _childPolicy = new RoundRobinPolicy();
+                _childPolicy = new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false });
             }
 
             public void SetRemoteHost(Host h)

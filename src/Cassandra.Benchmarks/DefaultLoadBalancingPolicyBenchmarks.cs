@@ -22,15 +22,14 @@ using BenchmarkDotNet.Attributes;
 namespace Cassandra.Benchmarks
 {
     /// <summary>
-    /// The first target of a query plan of <see cref="RoundRobinPolicy"/>, which the default load balancing policy
-    /// uses without a local datacenter, from <see cref="RoundRobinPolicy.Pick"/> and from
-    /// <see cref="RoundRobinPolicy.Fallback"/>, with the hosts of a metadata snapshot, and from a policy shared by two
-    /// clusters.
+    /// The first target of a query plan of a <see cref="DefaultLoadBalancingPolicy"/> without a local datacenter,
+    /// from <see cref="DefaultLoadBalancingPolicy.Pick"/> and from <see cref="DefaultLoadBalancingPolicy.Fallback"/>,
+    /// with the hosts of a metadata snapshot, and from a policy shared by two clusters.
     /// </summary>
     [MemoryDiagnoser]
-    public class RoundRobinPolicyBenchmarks
+    public class DefaultLoadBalancingPolicyBenchmarks
     {
-        private RoundRobinPolicy _policy;
+        private DefaultLoadBalancingPolicy _policy;
         private MetadataSnapshot _snapshot;
         private MetadataSnapshot _otherSnapshot;
         private bool _useOther;
@@ -41,9 +40,9 @@ namespace Cassandra.Benchmarks
         [GlobalSetup]
         public void Setup()
         {
-            _snapshot = RoundRobinPolicyBenchmarks.CreateSnapshot(HostCount);
-            _otherSnapshot = RoundRobinPolicyBenchmarks.CreateSnapshot(HostCount);
-            _policy = new RoundRobinPolicy();
+            _snapshot = DefaultLoadBalancingPolicyBenchmarks.CreateSnapshot(HostCount);
+            _otherSnapshot = DefaultLoadBalancingPolicyBenchmarks.CreateSnapshot(HostCount);
+            _policy = new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions());
         }
 
         [Benchmark]

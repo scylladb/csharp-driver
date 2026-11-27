@@ -40,7 +40,7 @@ namespace Cassandra.IntegrationTests.Core
             _builder = ClusterBuilder()
                 .WithReconnectionPolicy(new ConstantReconnectionPolicy(100))
                 .WithQueryTimeout(60 * 1000)
-                .WithLoadBalancingPolicy(new RoundRobinPolicy());
+                .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }));
 
             _builder = _builder.AddContactPoint(TestClusterManager.GetNonShareableTestCluster(NodeCount).InitialContactPoint);
         }

@@ -34,7 +34,7 @@ namespace Cassandra.Tests
     public class PoliciesUnitTests
     {
         [Test]
-        public void RoundRobinIsCyclicTest()
+        public void DefaultLoadBalancingPolicyRotatesThroughTheNodes()
         {
             byte hostLength = 4;
             var hostList = GetHostList(hostLength);
@@ -45,7 +45,7 @@ namespace Cassandra.Tests
                 .Returns(hostList)
                 .Verifiable();
 
-            var policy = new RoundRobinPolicy();
+            var policy = TestHelper.RoundRobinPolicy();
             var balancedHosts = policy.Plan(clusterMock.Object, null, new SimpleStatement());
 
             //Take a list of hosts of 4, it should get 1 of every one in a cyclic order.
@@ -78,7 +78,7 @@ namespace Cassandra.Tests
         }
 
         [Test]
-        public void RoundRobinIsCyclicTestInParallel()
+        public void DefaultLoadBalancingPolicyRotatesThroughTheNodesInParallel()
         {
             byte hostLength = 4;
             var hostList = GetHostList(hostLength);
@@ -89,7 +89,7 @@ namespace Cassandra.Tests
                 .Returns(hostList)
                 .Verifiable();
 
-            var policy = new RoundRobinPolicy();
+            var policy = TestHelper.RoundRobinPolicy();
 
             Action action = () =>
             {
@@ -120,7 +120,7 @@ namespace Cassandra.Tests
         }
 
         [Test]
-        public void DCAwareRoundRobinPolicyNeverHitsRemoteWhenSet()
+        public void DefaultLoadBalancingPolicyNeverHitsRemoteWithoutFailover()
         {
             byte hostLength = 5;
             var hostList = new List<Host>();
@@ -136,8 +136,7 @@ namespace Cassandra.Tests
                 .Setup(c => c.AllHosts())
                 .Returns(hostList);
 
-            //0 used nodes per remote dc
-            var policy = new DCAwareRoundRobinPolicy("local");
+            var policy = new DefaultLoadBalancingPolicy("local");
             var balancedHosts = policy.Plan(clusterMock.Object, null, new SimpleStatement());
             var firstRound = balancedHosts.ToList();
 
@@ -161,14 +160,6 @@ namespace Cassandra.Tests
         [Test]
         [TestCase(null)]
         [TestCase("")]
-        public void DCAwareRoundRobinPolicyRequiresALocalDc(string localDc)
-        {
-            Assert.Throws<ArgumentException>(() => new DCAwareRoundRobinPolicy(localDc));
-        }
-
-        [Test]
-        [TestCase(null)]
-        [TestCase("")]
         public void DefaultLoadBalancingPolicyWithoutLocalDcTreatsEveryNodeAsLocal(string localDc)
         {
             var hosts = new List<Host>
@@ -179,7 +170,7 @@ namespace Cassandra.Tests
             ILoadBalancingPolicy policy = new DefaultLoadBalancingPolicy(localDc);
             var metadata = new MetadataSnapshot(hosts, null);
 
-            Assert.IsNull(LoadBalancingPolicyChain.FindLocation(policy));
+            Assert.IsNull(PolicyLocation.Of(policy));
             Assert.AreEqual(HostDistance.Local, policy.Distance(hosts[0]));
             Assert.AreEqual(HostDistance.Local, policy.Distance(hosts[1]));
             CollectionAssert.AreEquivalent(hosts, policy.Fallback(new RoutingInfo(), metadata).Select(t => t.Host));
@@ -195,14 +186,14 @@ namespace Cassandra.Tests
             };
             ILoadBalancingPolicy policy = new DefaultLoadBalancingPolicy("dc2");
 
-            Assert.AreEqual("dc2", LoadBalancingPolicyChain.FindLocation(policy).Datacenter);
+            Assert.AreEqual("dc2", PolicyLocation.Of(policy).Datacenter);
             Assert.AreEqual(HostDistance.Remote, policy.Distance(hosts[0]));
             CollectionAssert.AreEqual(
                 new[] { hosts[1] }, policy.Fallback(new RoutingInfo(), new MetadataSnapshot(hosts, null)).Select(t => t.Host));
         }
 
         [Test]
-        public void DCAwareRoundRobinPolicyTestInParallel()
+        public void DefaultLoadBalancingPolicySpreadsTheFirstTargetsInParallel()
         {
             var hostList = new List<Host>
             {
@@ -225,7 +216,7 @@ namespace Cassandra.Tests
                 .Setup(c => c.AllHosts())
                 .Returns(hostList);
 
-            var policy = new DCAwareRoundRobinPolicy(localDc);
+            var policy = new DefaultLoadBalancingPolicy(localDc);
 
             var firstHosts = new ConcurrentBag<Host>();
 
@@ -264,7 +255,7 @@ namespace Cassandra.Tests
         }
 
         [Test]
-        public void DCAwareRoundRobinPolicyCachesLocalNodes()
+        public void DefaultLoadBalancingPolicyCachesTheGroupsOfTheNodes()
         {
             var hostList = new List<Host>
             {
@@ -281,80 +272,82 @@ namespace Cassandra.Tests
             };
             const string localDc = "dc1";
 
-            var policy = new DCAwareRoundRobinPolicy(localDc);
+            var policy = new DefaultLoadBalancingPolicy(localDc);
 
             var instances = new ConcurrentBag<object>();
-            Action action = () => instances.Add(policy.GetHosts(hostList));
+            Action action = () => instances.Add(policy.GetGroups(hostList));
             TestHelper.ParallelInvoke(action, 100);
             Assert.AreEqual(1, instances.GroupBy(i => i.GetHashCode()).Count());
         }
 
         [Test]
-        public void DCAwareRoundRobinPolicyRebuildsLocalHostsWhenHostsChange()
+        public void DefaultLoadBalancingPolicyRebuildsItsGroupsWhenHostsChange()
         {
             var metadata = new Metadata(new Configuration());
             var h1 = AddHost(metadata, "127.0.0.1", "dc1");
             AddHost(metadata, "127.0.0.2", "dc2");
             var h3 = AddHost(metadata, "127.0.0.3", "dc1");
-            var policy = new DCAwareRoundRobinPolicy("dc1");
+            var policy = new DefaultLoadBalancingPolicy("dc1");
 
-            var localHosts = policy.GetHosts(metadata.GetSnapshot().Hosts);
-            CollectionAssert.AreEquivalent(new[] { h1, h3 }, localHosts);
+            var groups = policy.GetGroups(metadata.GetSnapshot().Hosts);
+            CollectionAssert.AreEquivalent(new[] { h1, h3 }, groups.AllLocal);
 
             // Reused while the hosts don't change
-            Assert.AreSame(localHosts, policy.GetHosts(metadata.GetSnapshot().Hosts));
+            Assert.AreSame(groups, policy.GetGroups(metadata.GetSnapshot().Hosts));
 
             var h4 = AddHost(metadata, "127.0.0.4", "dc1");
-            CollectionAssert.AreEquivalent(new[] { h1, h3, h4 }, policy.GetHosts(metadata.GetSnapshot().Hosts));
+            CollectionAssert.AreEquivalent(
+                new[] { h1, h3, h4 }, policy.GetGroups(metadata.GetSnapshot().Hosts).AllLocal);
 
             metadata.Hosts.RemoveIfExists(h3.Address);
-            CollectionAssert.AreEquivalent(new[] { h1, h4 }, policy.GetHosts(metadata.GetSnapshot().Hosts));
+            CollectionAssert.AreEquivalent(new[] { h1, h4 }, policy.GetGroups(metadata.GetSnapshot().Hosts).AllLocal);
         }
 
         [Test]
-        public void RoundRobinPolicyRebuildsItsHostsWhenHostsChange()
+        public void DefaultLoadBalancingPolicyWithoutLocalDcRebuildsItsGroupsWhenHostsChange()
         {
             var metadata = new Metadata(new Configuration());
             var h1 = AddHost(metadata, "127.0.0.1", "dc1");
             var h2 = AddHost(metadata, "127.0.0.2", "dc2");
-            var policy = new RoundRobinPolicy();
+            var policy = new DefaultLoadBalancingPolicy((string)null);
 
-            var hosts = policy.GetHosts(metadata.GetSnapshot().Hosts);
-            CollectionAssert.AreEquivalent(new[] { h1, h2 }, hosts);
+            var groups = policy.GetGroups(metadata.GetSnapshot().Hosts);
+            CollectionAssert.AreEquivalent(new[] { h1, h2 }, groups.AllLocal);
 
             // Reused while the hosts don't change
-            Assert.AreSame(hosts, policy.GetHosts(metadata.GetSnapshot().Hosts));
+            Assert.AreSame(groups, policy.GetGroups(metadata.GetSnapshot().Hosts));
 
             var h3 = AddHost(metadata, "127.0.0.3", "dc1");
-            CollectionAssert.AreEquivalent(new[] { h1, h2, h3 }, policy.GetHosts(metadata.GetSnapshot().Hosts));
+            CollectionAssert.AreEquivalent(
+                new[] { h1, h2, h3 }, policy.GetGroups(metadata.GetSnapshot().Hosts).AllLocal);
             CollectionAssert.AreEquivalent(
                 new[] { h1, h2, h3 }, policy.Fallback(null, metadata.GetSnapshot()).Select(t => t.Host));
 
             metadata.Hosts.RemoveIfExists(h2.Address);
-            CollectionAssert.AreEquivalent(new[] { h1, h3 }, policy.GetHosts(metadata.GetSnapshot().Hosts));
+            CollectionAssert.AreEquivalent(new[] { h1, h3 }, policy.GetGroups(metadata.GetSnapshot().Hosts).AllLocal);
             CollectionAssert.AreEquivalent(
                 new[] { h1, h3 }, policy.Fallback(null, metadata.GetSnapshot()).Select(t => t.Host));
         }
 
         [Test]
-        public void RoundRobinPolicyKeepsTheHostsOfEachClusterItIsSharedBy()
+        public void DefaultLoadBalancingPolicyKeepsTheGroupsOfEachClusterItIsSharedBy()
         {
             var metadata1 = new Metadata(new Configuration());
             AddHost(metadata1, "127.0.0.1", "dc1");
             var metadata2 = new Metadata(new Configuration());
             AddHost(metadata2, "127.0.0.2", "dc1");
-            var policy = new RoundRobinPolicy();
+            var policy = new DefaultLoadBalancingPolicy((string)null);
 
-            var hosts1 = policy.GetHosts(metadata1.GetSnapshot().Hosts);
-            var hosts2 = policy.GetHosts(metadata2.GetSnapshot().Hosts);
+            var groups1 = policy.GetGroups(metadata1.GetSnapshot().Hosts);
+            var groups2 = policy.GetGroups(metadata2.GetSnapshot().Hosts);
 
-            // Alternating between the clusters reuses each one's list
-            Assert.AreSame(hosts1, policy.GetHosts(metadata1.GetSnapshot().Hosts));
-            Assert.AreSame(hosts2, policy.GetHosts(metadata2.GetSnapshot().Hosts));
+            // Alternating between the clusters reuses each one's groups
+            Assert.AreSame(groups1, policy.GetGroups(metadata1.GetSnapshot().Hosts));
+            Assert.AreSame(groups2, policy.GetGroups(metadata2.GetSnapshot().Hosts));
         }
 
         [Test]
-        public void DCAwareRoundRobinPolicyDropsAHostOnceItsDatacenterTurnsOutRemote()
+        public void DefaultLoadBalancingPolicyDropsAHostOnceItsDatacenterTurnsOutRemote()
         {
             var metadata = new Metadata(new Configuration());
             var h1 = AddHost(metadata, "127.0.0.1", "dc1");
@@ -363,19 +356,19 @@ namespace Cassandra.Tests
             var h2Id = Guid.NewGuid();
             var h2Address = new IPEndPoint(IPAddress.Parse("127.0.0.2"), 9042);
             var h2 = metadata.AddOrUpdateHost(h2Id, h2Address, null, HostRow(null, h2Id));
-            var policy = new DCAwareRoundRobinPolicy("dc1");
+            var policy = new DefaultLoadBalancingPolicy("dc1");
             var hosts = metadata.GetSnapshot().Hosts;
 
-            var localHosts = policy.GetHosts(hosts);
-            CollectionAssert.AreEquivalent(new[] { h1, h2 }, localHosts);
+            var groups = policy.GetGroups(hosts);
+            CollectionAssert.AreEquivalent(new[] { h1, h2 }, groups.AllLocal);
 
             // Reused while the datacenter stays unknown
-            Assert.AreSame(localHosts, policy.GetHosts(hosts));
+            Assert.AreSame(groups, policy.GetGroups(hosts));
 
             // Reading the peer's row again gives it a datacenter, without creating a new host collection
             Assert.AreSame(h2, metadata.AddOrUpdateHost(h2Id, h2Address, null, HostRow("dc2", h2Id)));
             Assert.AreSame(hosts, metadata.GetSnapshot().Hosts);
-            CollectionAssert.AreEquivalent(new[] { h1 }, policy.GetHosts(hosts));
+            CollectionAssert.AreEquivalent(new[] { h1 }, policy.GetGroups(hosts).AllLocal);
         }
 
         [Test]
@@ -397,7 +390,7 @@ namespace Cassandra.Tests
         }
 
         [Test]
-        public void TokenAwarePolicyReturnsLocalReplicasFirst()
+        public void DefaultLoadBalancingPolicyReturnsLocalReplicasFirst()
         {
             var hostList = new List<Host>
             {
@@ -429,7 +422,7 @@ namespace Cassandra.Tests
                 }).Select(h => new RoutingTarget(h, null)).ToList();
             };
 
-            var policy = new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1"));
+            var policy = new DefaultLoadBalancingPolicy("dc1");
 
             //key for host :::1 and :::3
             var k = new RoutingKey { RawRoutingKey = new byte[] { 1 } };
@@ -456,7 +449,7 @@ namespace Cassandra.Tests
         }
 
         [Test]
-        public void TokenAwarePolicyRoundRobinsOnLocalReplicas()
+        public void DefaultLoadBalancingPolicyRoundRobinsOnLocalReplicas()
         {
             var hostList = new List<Host>
             {
@@ -487,7 +480,7 @@ namespace Cassandra.Tests
                 }).Select(h => new RoutingTarget(h, null)).ToList();
             };
 
-            var policy = new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1"));
+            var policy = new DefaultLoadBalancingPolicy("dc1");
 
             var firstHosts = new ConcurrentBag<Host>();
             var k = new RoutingKey { RawRoutingKey = new byte[] { 1 } };
@@ -509,11 +502,11 @@ namespace Cassandra.Tests
             clusterMock.Verify();
         }
 
-        [TestCase(null, false, TestName = "TokenAwarePolicyDoesNotDuplicateReplicas_Vnodes")]
-        [TestCase(null, true, TestName = "TokenAwarePolicyDoesNotDuplicateReplicas_Vnodes_Lwt")]
-        [TestCase(3, false, TestName = "TokenAwarePolicyDoesNotDuplicateReplicas_Tablets")]
-        [TestCase(3, true, TestName = "TokenAwarePolicyDoesNotDuplicateReplicas_Tablets_Lwt")]
-        public void TokenAwarePolicyDoesNotDuplicateReplicasFromChildPolicy(int? replicaShard, bool routeAsLwt)
+        [TestCase(null, false, TestName = "DefaultLoadBalancingPolicyDoesNotDuplicateReplicas_Vnodes")]
+        [TestCase(null, true, TestName = "DefaultLoadBalancingPolicyDoesNotDuplicateReplicas_Vnodes_Lwt")]
+        [TestCase(3, false, TestName = "DefaultLoadBalancingPolicyDoesNotDuplicateReplicas_Tablets")]
+        [TestCase(3, true, TestName = "DefaultLoadBalancingPolicyDoesNotDuplicateReplicas_Tablets_Lwt")]
+        public void DefaultLoadBalancingPolicyDoesNotDuplicateReplicas(int? replicaShard, bool routeAsLwt)
         {
             var hostList = new List<Host>
             {
@@ -527,11 +520,11 @@ namespace Cassandra.Tests
                 .Setup(c => c.AllHosts())
                 .Returns(hostList);
             // Hosts 1 and 2 are replicas; for tablets they carry the shard that owns the tablet,
-            // while the child policy always yields hosts without a shard
+            // while the other hosts have none
             Func<RoutingInfo, IReadOnlyList<RoutingTarget>> replicas = _ =>
                 new List<RoutingTarget> { new RoutingTarget(hostList[0], replicaShard), new RoutingTarget(hostList[1], replicaShard) };
 
-            var policy = new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1"));
+            var policy = new DefaultLoadBalancingPolicy("dc1");
 
             var k = new RoutingKey { RawRoutingKey = new byte[] { 1 } };
             var hosts = policy.Plan(clusterMock.Object, null, new SimpleStatement().SetRoutingKey(k), routeAsLwt, replicas).ToList();
@@ -544,48 +537,9 @@ namespace Cassandra.Tests
             Assert.IsNull(hosts[2].Shard);
         }
 
-        [Test]
-        public void TokenAwarePolicyFallback_Should_Return_The_Local_Replicas_With_The_Largest_Random_Start_Index()
-        {
-            var hostList = new List<Host>
-            {
-                TestHelper.CreateHost("0.0.0.1", "dc1"),
-                TestHelper.CreateHost("0.0.0.2", "dc1"),
-                TestHelper.CreateHost("0.0.0.3", "dc1"),
-                TestHelper.CreateHost("0.0.0.4", "dc1")
-            };
-            var clusterMock = new Mock<IInternalCluster>(MockBehavior.Strict);
-            clusterMock.Setup(c => c.AllHosts()).Returns(hostList);
-            Func<RoutingInfo, IReadOnlyList<RoutingTarget>> replicas =
-                _ => hostList.Take(3).Select(h => new RoutingTarget(h, null)).ToList();
-            var policy = new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1"), () => new LargestRandom());
-            var routing = new RoutingInfo { RoutingKey = new RoutingKey { RawRoutingKey = new byte[] { 1 } } };
-
-            var targets = policy.Fallback(routing, TestHelper.Snapshot(clusterMock.Object, replicas)).ToList();
-
-            // The replicas first, from the last one, then the other local host
-            CollectionAssert.AreEqual(
-                new[] { hostList[2], hostList[0], hostList[1], hostList[3] }, targets.Select(t => t.Host));
-        }
-
-        /// <summary>
-        /// Returns the largest value each method can return, a start index for which the offsets of the following
-        /// replicas overflow unless the index is bounded.
-        /// </summary>
-        private sealed class LargestRandom : Random
-        {
-            public override int Next() => int.MaxValue - 1;
-
-            public override int Next(int maxValue) => maxValue - 1;
-
-            public override int Next(int minValue, int maxValue) => maxValue - 1;
-        }
-
         private static IEnumerable<TestCaseData> BuiltInPolicies()
         {
-            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new RoundRobinPolicy())).SetName("RoundRobinPolicy");
-            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new DCAwareRoundRobinPolicy("dc1"))).SetName("DCAwareRoundRobinPolicy");
-            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new TokenAwarePolicy(new RoundRobinPolicy()))).SetName("TokenAwarePolicy");
+            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => TestHelper.RoundRobinPolicy())).SetName("DefaultLoadBalancingPolicyWithoutTokenAwareness");
             yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new DefaultLoadBalancingPolicy("dc1"))).SetName("DefaultLoadBalancingPolicy");
         }
 
@@ -604,7 +558,7 @@ namespace Cassandra.Tests
         }
 
         [Test]
-        public void TokenAwarePolicyUsesStatementKeyspaceAndTableToGetRoutingReplicas()
+        public void DefaultLoadBalancingPolicyUsesStatementKeyspaceAndTableToGetRoutingReplicas()
         {
             var rawRoutingKey = new byte[] { 1, 2, 3, 4 };
             var clusterMock = new Mock<IInternalCluster>();
@@ -612,7 +566,7 @@ namespace Cassandra.Tests
                 .Setup(c => c.AllHosts())
                 .Returns(new List<Host>());
             var lookups = new List<RoutingInfo>();
-            var policy = new TokenAwarePolicy(new RoundRobinPolicy());
+            var policy = new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions());
 
             var _ = policy.Plan(
                 clusterMock.Object,
@@ -630,7 +584,7 @@ namespace Cassandra.Tests
         }
 
         [Test]
-        public void TokenAwarePolicyUsesMetadataReplicas_When_ClusterIsNotInternal()
+        public void DefaultLoadBalancingPolicyUsesMetadataReplicas_When_ClusterIsNotInternal()
         {
             var rawRoutingKey = new byte[] { 1, 2, 3, 4 };
             var keyspaces = new ConcurrentDictionary<string, KeyspaceMetadata>();
@@ -661,7 +615,7 @@ namespace Cassandra.Tests
             clusterMock
                 .Setup(c => c.Metadata)
                 .Returns(metadata);
-            var policy = new TokenAwarePolicy(new RoundRobinPolicy());
+            var policy = new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions());
 
             var firstHost = policy.Plan(clusterMock.Object, "ks2", CreateStatement("ks1", "tbl1", rawRoutingKey)).First();
 
@@ -679,7 +633,7 @@ namespace Cassandra.Tests
         }
 
         [Test]
-        public void TokenAwarePolicyReturnsChildHostsIfNoRoutingKey()
+        public void DefaultLoadBalancingPolicyReturnsTheLocalHostsIfNoRoutingKey()
         {
             var hostList = new List<Host>
             {
@@ -694,12 +648,12 @@ namespace Cassandra.Tests
                 .Returns(hostList)
                 .Verifiable();
 
-            var policy = new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1"));
+            var policy = new DefaultLoadBalancingPolicy("dc1");
             //No routing key
             var hosts = policy.Plan(clusterMock.Object, null, new SimpleStatement()).ToList();
 
             //2 localhosts
-            Assert.AreEqual(2, hosts.Count(h => policy.Distance(h.Host) == HostDistance.Local));
+            Assert.AreEqual(2, hosts.Count);
             Assert.AreEqual("dc1", hosts[0].Host.Datacenter);
             Assert.AreEqual("dc1", hosts[1].Host.Datacenter);
             clusterMock.Verify();
@@ -707,7 +661,7 @@ namespace Cassandra.Tests
             hosts = policy.Plan(clusterMock.Object, null, null).ToList();
 
             //2 localhosts
-            Assert.AreEqual(2, hosts.Count(h => policy.Distance(h.Host) == HostDistance.Local));
+            Assert.AreEqual(2, hosts.Count);
             Assert.AreEqual("dc1", hosts[0].Host.Datacenter);
             Assert.AreEqual("dc1", hosts[1].Host.Datacenter);
             clusterMock.Verify();

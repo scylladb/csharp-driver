@@ -50,18 +50,6 @@ namespace Cassandra.Tests.Policies
         }
 
         [Test]
-        public void Should_Warn_When_A_Wrapped_Policy_Without_Local_Datacenter_Uses_Several_Datacenters()
-        {
-            var warnings = Cluster.LocalDatacenterWarnings(
-                TwoDatacenters,
-                new ILoadBalancingPolicy[] { new TokenAwarePolicy(Cassandra.Policies.DefaultLoadBalancingPolicy) })
-                                  .ToList();
-
-            Assert.AreEqual(1, warnings.Count);
-            Assert.IsTrue(warnings[0].Contains("has no local datacenter"), warnings[0]);
-        }
-
-        [Test]
         public void Should_Not_Warn_When_A_Policy_Without_Local_Datacenter_Uses_One_Datacenter()
         {
             Assert.IsEmpty(Cluster.LocalDatacenterWarnings(
@@ -72,7 +60,7 @@ namespace Cassandra.Tests.Policies
         public void Should_Warn_When_The_Local_Datacenter_Matches_No_Node()
         {
             var warnings = Cluster.LocalDatacenterWarnings(
-                TwoDatacenters, new ILoadBalancingPolicy[] { new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc3")) })
+                TwoDatacenters, new ILoadBalancingPolicy[] { new DefaultLoadBalancingPolicy("dc3") })
                                   .ToList();
 
             Assert.AreEqual(1, warnings.Count);
@@ -157,7 +145,7 @@ namespace Cassandra.Tests.Policies
             var hosts = new[] { TestHelper.CreateHost("127.0.0.1", "dc1"), TestHelper.CreateHost("127.0.0.2", null) };
 
             var warnings = Cluster.LocalDatacenterWarnings(
-                hosts, new ILoadBalancingPolicy[] { new DCAwareRoundRobinPolicy("dc3") }).ToList();
+                hosts, new ILoadBalancingPolicy[] { new DefaultLoadBalancingPolicy("dc3") }).ToList();
 
             Assert.AreEqual(1, warnings.Count);
             Assert.IsTrue(warnings[0].Contains("only go to the nodes whose datacenter is unknown"), warnings[0]);
@@ -170,7 +158,7 @@ namespace Cassandra.Tests.Policies
             var hosts = new[] { TestHelper.CreateHost("127.0.0.1", null) };
 
             var warnings = Cluster.LocalDatacenterWarnings(
-                hosts, new ILoadBalancingPolicy[] { new DCAwareRoundRobinPolicy("dc1") }).ToList();
+                hosts, new ILoadBalancingPolicy[] { new DefaultLoadBalancingPolicy("dc1") }).ToList();
 
             Assert.AreEqual(1, warnings.Count);
             Assert.IsTrue(warnings[0].EndsWith("Available datacenters: none."), warnings[0]);
@@ -187,7 +175,7 @@ namespace Cassandra.Tests.Policies
         public void Should_Not_Warn_For_A_Policy_That_Is_Not_Datacenter_Aware()
         {
             Assert.IsEmpty(Cluster.LocalDatacenterWarnings(
-                TwoDatacenters, new ILoadBalancingPolicy[] { new TokenAwarePolicy(new RoundRobinPolicy()) }));
+                TwoDatacenters, new ILoadBalancingPolicy[] { new TestHelper.CustomLoadBalancingPolicy() }));
         }
 
         [Test]
@@ -208,7 +196,7 @@ namespace Cassandra.Tests.Policies
                 ControlConnectionFactory = new FakeControlConnectionFactory(),
                 ConnectionFactory = new FakeConnectionFactory(),
                 Policies = new Cassandra.Policies(
-                    new DCAwareRoundRobinPolicy("dc3"),
+                    new DefaultLoadBalancingPolicy("dc3"),
                     new ConstantReconnectionPolicy(50),
                     new DefaultRetryPolicy(),
                     NoSpeculativeExecutionPolicy.Instance,
@@ -219,7 +207,7 @@ namespace Cassandra.Tests.Policies
                     {
                         "analytics",
                         new ExecutionProfileBuilder()
-                            .WithLoadBalancingPolicy(new DCAwareRoundRobinPolicy("dc4"))
+                            .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy("dc4"))
                             .CastToClass()
                             .Build()
                     }
@@ -253,7 +241,7 @@ namespace Cassandra.Tests.Policies
             var policy = Cluster.Builder().AddContactPoint("127.0.0.1").GetConfiguration().Policies.LoadBalancingPolicy;
 
             Assert.IsInstanceOf<DefaultLoadBalancingPolicy>(policy);
-            Assert.IsNull(LoadBalancingPolicyChain.FindLocation(policy));
+            Assert.IsNull(PolicyLocation.Of(policy));
         }
 
         private static string[] CaptureWarnings(Action action)

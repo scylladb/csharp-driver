@@ -101,9 +101,8 @@ namespace Cassandra.Requests
         public const int MaxDriverConfigLength = 32 * 1024;
 
         /// <summary>
-        /// Upper bound on the number of policies visited while walking a retry policy chain, as
-        /// <see cref="LoadBalancingPolicyChain.MaxLength"/> is for a load balancing policy chain: an application can
-        /// nest wrapper policies deeper than the driver does, and walking stops there rather than reporting them all.
+        /// Upper bound on the number of policies visited while walking a retry policy chain: an application can nest
+        /// wrapper policies deeper than the driver does, and walking stops there rather than reporting them all.
         /// </summary>
         private const int MaxPolicyChainLength = 16;
 
@@ -255,8 +254,7 @@ namespace Cassandra.Requests
             JObject shared = null;
             foreach (var requestOptions in _configuration.RequestOptions.Values)
             {
-                var preference = DriverConfigReporter.NodeLocationPreference(
-                    DriverConfigReporter.PolicyChain(requestOptions.LoadBalancingPolicy));
+                var preference = DriverConfigReporter.NodeLocationPreference(requestOptions.LoadBalancingPolicy);
 
                 if (preference == null)
                 {
@@ -418,16 +416,12 @@ namespace Cassandra.Requests
 
         private JObject Query(IRequestOptions requestOptions)
         {
-            // The load balancing policy chain feeds both the policy and the node preference, so it is walked
-            // once here and handed to both.
-            var lbChain = DriverConfigReporter.PolicyChain(requestOptions.LoadBalancingPolicy);
+            var lbPolicy = requestOptions.LoadBalancingPolicy;
+            var loadBalancing = new JObject { ["policy"] = DriverConfigReporter.LoadBalancingPolicy(lbPolicy) };
 
-            var loadBalancing = new JObject { ["policy"] = DriverConfigReporter.LoadBalancingPolicy(lbChain) };
-
-            // node-preference is optional: omitted when the policy chain carries no datacenter notion. It is a
-            // sibling of the policy rather than part of it, so it is still reported for a policy the driver
-            // describes as custom.
-            var nodePreference = DriverConfigReporter.NodeLocationPreference(lbChain);
+            // node-preference is optional: omitted when the policy has no local datacenter. It is a sibling of the
+            // policy rather than part of it, so it is still reported for a policy the driver describes as custom.
+            var nodePreference = DriverConfigReporter.NodeLocationPreference(lbPolicy);
             if (nodePreference != null)
             {
                 loadBalancing["node-preference"] = nodePreference;
@@ -649,73 +643,15 @@ namespace Cassandra.Requests
 
         /// <summary>
         /// The load balancing policy group. The schema describes exactly one built-in shape, the token-aware
-        /// policy with its normalized capability flags; every other chain is reported as custom, named after the
-        /// outermost policy the application configured.
-        /// <para>
-        /// The flags describe the behaviour of the whole chain, so they can only be filled in when every policy
-        /// in it is one the driver knows. A chain that reaches an application supplied policy is reported as
-        /// custom even when a driver policy wraps it: the flags would otherwise assert something about a policy
-        /// whose query plans this code cannot see.
-        /// </para>
+        /// policy with its normalized capability flags, which a <see cref="Cassandra.DefaultLoadBalancingPolicy"/> is
+        /// reported under when it is token aware. Every other policy is reported as custom, named after its type: the
+        /// flags would otherwise assert something about query plans this code cannot see.
         /// </summary>
-        private static JObject LoadBalancingPolicy(IList<ILoadBalancingPolicy> chain)
+        private static JObject LoadBalancingPolicy(ILoadBalancingPolicy policy)
         {
-            if (chain[0] is DefaultLoadBalancingPolicy defaultPolicy)
-            {
-                return DriverConfigReporter.DefaultLoadBalancingPolicy(defaultPolicy);
-            }
-
-            var tokenAware = false;
-            var allRecognized = true;
-
-            foreach (var policy in chain)
-            {
-                if (policy is TokenAwarePolicy)
-                {
-                    tokenAware = true;
-                }
-                else if (policy is DCAwareRoundRobinPolicy || policy is RoundRobinPolicy
-                         || policy is DefaultLoadBalancingPolicy)
-                {
-                    // Known, and contributing no flag of its own: the datacenter preference is reported under
-                    // node-preference, round robin has no node preference, and a wrapped default policy's token
-                    // awareness is the wrapper's.
-                }
-                else
-                {
-                    allRecognized = false;
-                }
-            }
-
-            if (!tokenAware || !allRecognized)
-            {
-                // A chain without token awareness has no built-in shape to be reported under, even when every
-                // policy in it is one of the driver's own, and a chain reaching an application supplied policy
-                // cannot have its flags derived at all. Either way the datacenter preference is still reported,
-                // since node-preference is a sibling of the policy rather than part of it.
-                return DriverConfigReporter.CustomPolicy(chain[0]);
-            }
-
-            return new JObject
-            {
-                ["type"] = "token-aware",
-
-                // TokenAwarePolicy starts the local replicas of a query plan at a pseudo-random index, so it
-                // randomizes selection across query plans rather than rotating it deterministically. Not
-                // configurable, hence a constant here.
-                ["load-distribution"] = "shuffle",
-
-                // Whether a request may go to a node outside the preference reported under node-preference. A
-                // datacenter-aware policy never does: its query plans contain only local nodes. Round robin reports
-                // false too, and not because it never leaves the local datacenter — it treats every host as local,
-                // so in a multi-datacenter cluster a query can certainly land on a remote one. It reports false
-                // because it declares no preference for a request to fall outside of: no node-preference is reported
-                // for such a chain, which is what this flag is defined against. Cross-driver decision, deliberately
-                // not "true".
-                ["fallback-to-non-preferred-nodes"] = false
-
-                // "adaptive-ordering" is omitted: the driver does not reorder candidates on runtime signals.
-            };
+            return policy is DefaultLoadBalancingPolicy defaultPolicy
+                ? DriverConfigReporter.DefaultLoadBalancingPolicy(defaultPolicy)
+                : DriverConfigReporter.CustomPolicy(policy);
         }
 
         /// <summary>
@@ -745,9 +681,9 @@ namespace Cassandra.Requests
             };
         }
 
-        private static JObject NodeLocationPreference(IEnumerable<ILoadBalancingPolicy> chain)
+        private static JObject NodeLocationPreference(ILoadBalancingPolicy policy)
         {
-            var location = LoadBalancingPolicyChain.FindLocation(chain);
+            var location = PolicyLocation.Of(policy);
             if (location == null)
             {
                 return null;
@@ -768,25 +704,6 @@ namespace Cassandra.Requests
                 ["type"] = "dc",
                 ["local-dc"] = location.Datacenter
             };
-        }
-
-        /// <summary>
-        /// Returns the load balancing policy chain, outermost policy first. Both the
-        /// <c>load-balancing-policy</c> and the <c>node-location-preference</c> groups are derived from it,
-        /// since the policy an application configures is normally a wrapper around the one that decides the
-        /// datacenter.
-        /// </summary>
-        private static IList<ILoadBalancingPolicy> PolicyChain(ILoadBalancingPolicy policy)
-        {
-            var chain = LoadBalancingPolicyChain.Of(policy, out var truncated);
-            if (truncated)
-            {
-                DriverConfigReporter.Logger.Warning(
-                    "Stopped walking the load balancing policy chain after {0} policies, only those are reported.",
-                    LoadBalancingPolicyChain.MaxLength);
-            }
-
-            return chain;
         }
 
         /// <summary>

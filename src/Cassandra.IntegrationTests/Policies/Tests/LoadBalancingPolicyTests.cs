@@ -43,7 +43,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
             // Setup
             PolicyTestTools policyTestTools = new PolicyTestTools();
             ITestCluster testCluster = TestClusterManager.GetNonShareableTestCluster(1);
-            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new RoundRobinPolicy());
+            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }));
             testCluster.InitClient();
 
             policyTestTools.CreateSchema(testCluster.Session);
@@ -90,7 +90,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
             // Setup
             PolicyTestTools policyTestTools = new PolicyTestTools();
             ITestCluster testCluster = TestClusterManager.GetNonShareableTestCluster(1, 1, DefaultMaxClusterCreateRetries, true);
-            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new RoundRobinPolicy());
+            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }));
             testCluster.InitClient();
 
             policyTestTools.CreateSchema(testCluster.Session);
@@ -150,7 +150,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         }
 
         /// <summary>
-        /// Validates that a non-existing datacenter specified via DCAwareRoundRobinPolicy doesn't prevent connecting,
+        /// Validates that a non-existing datacenter specified via DefaultLoadBalancingPolicy doesn't prevent connecting,
         /// and that the requests using it fail
         ///
         /// @test_category load_balancing:dc_aware
@@ -162,7 +162,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
             // Not InitClient(), which creates the default keyspace, a request that would fail first
             using var cluster = ClusterBuilder()
                                 .AddContactPoint(testCluster.InitialContactPoint)
-                                .WithLoadBalancingPolicy(new DCAwareRoundRobinPolicy("dc2"))
+                                .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc2", TokenAware = false }))
                                 .Build();
             var session = cluster.Connect();
 
@@ -171,7 +171,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         }
 
         /// <summary>
-        /// Validated that the driver only uses the DC specified by DCAwareRoundRobinPolicy 
+        /// Validated that the driver only uses the DC specified by DefaultLoadBalancingPolicy 
         /// 
         /// @test_category load_balancing:dc_aware
         /// </summary>
@@ -181,7 +181,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
             // Setup
             PolicyTestTools policyTestTools = new PolicyTestTools();
             ITestCluster testCluster = TestClusterManager.GetNonShareableTestCluster(1, 1, DefaultMaxClusterCreateRetries, true);
-            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new DCAwareRoundRobinPolicy("dc2"));
+            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc2", TokenAware = false }));
             testCluster.InitClient();
 
             policyTestTools.CreateMultiDcSchema(testCluster.Session);
@@ -205,7 +205,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
             PolicyTestTools policyTestTools = new PolicyTestTools();
             ITestCluster testCluster = TestClusterManager.GetNonShareableTestCluster(2);
             testCluster.Builder = ClusterBuilder()
-                                         .WithLoadBalancingPolicy(new RoundRobinPolicy())
+                                         .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }))
                                          .WithQueryTimeout(10000);
             testCluster.InitClient();
 
@@ -251,7 +251,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
             // Setup
             PolicyTestTools policyTestTools = new PolicyTestTools();
             ITestCluster testCluster = TestClusterManager.GetNonShareableTestCluster(1, 1, DefaultMaxClusterCreateRetries, true);
-            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy()));
+            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions()));
             testCluster.InitClient();
 
             policyTestTools.CreateSchema(testCluster.Session, 2);
@@ -292,7 +292,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
             // Setup
             PolicyTestTools policyTestTools = new PolicyTestTools();
             ITestCluster testCluster = TestClusterManager.GetNonShareableTestCluster(1, 1, DefaultMaxClusterCreateRetries, true);
-            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy()));
+            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions()));
             testCluster.InitClient();
 
             policyTestTools.CreateSchema(testCluster.Session);
@@ -344,7 +344,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
             clusterOptions.Dc2NodeLength = 1;
             var testCluster = TestClusterManager.CreateNew(1, clusterOptions);
 
-            testCluster.Builder = ClusterBuilder().AddContactPoint("127.0.0.1").WithLoadBalancingPolicy(new DCAwareRoundRobinPolicy("dc1"));
+            testCluster.Builder = ClusterBuilder().AddContactPoint("127.0.0.1").WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc1", TokenAware = false }));
             testCluster.Cluster = testCluster.Builder.Build();
             testCluster.Session = testCluster.Cluster.Connect();
 
@@ -362,7 +362,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
             testCluster.DecommissionNode(1);
             // dc1 no longer has any hosts
 
-            testCluster.Builder = ClusterBuilder().AddContactPoint("127.0.0.2").WithLoadBalancingPolicy(new DCAwareRoundRobinPolicy("dc2"));
+            testCluster.Builder = ClusterBuilder().AddContactPoint("127.0.0.2").WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc2", TokenAware = false }));
             testCluster.Cluster = testCluster.Builder.Build();
             // Should be able to connect and rebuild token map
             testCluster.Session = testCluster.Cluster.Connect(policyTestTools.DefaultKeyspace);

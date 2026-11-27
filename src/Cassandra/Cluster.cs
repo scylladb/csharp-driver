@@ -345,8 +345,7 @@ namespace Cassandra
         /// <summary>
         /// Returns the warnings for <paramref name="policies"/>: a default policy without a local datacenter while
         /// the hosts are in more than one, which then uses the hosts of every datacenter, a policy whose local
-        /// datacenter matches no host, or whose local rack matches no host of its local datacenter. Only the driver's
-        /// own wrapper policies are looked into, up to <see cref="LoadBalancingPolicyChain.MaxLength"/> policies deep.
+        /// datacenter matches no host, or whose local rack matches no host of its local datacenter.
         /// </summary>
         internal static IEnumerable<string> LocalDatacenterWarnings(
             IEnumerable<Host> hosts, IEnumerable<ILoadBalancingPolicy> policies)
@@ -362,12 +361,11 @@ namespace Cassandra
             var withoutFailover = new HashSet<string>();
             foreach (var policy in policies)
             {
-                var chain = LoadBalancingPolicyChain.Of(policy, out _);
-                var location = LoadBalancingPolicyChain.FindLocation(chain);
+                var location = PolicyLocation.Of(policy);
                 if (location != null)
                 {
                     localDcs.Add(location.Datacenter);
-                    var failover = chain.OfType<DefaultLoadBalancingPolicy>().Any(p => p.Options.DatacenterFailover);
+                    var failover = policy is DefaultLoadBalancingPolicy { Options.DatacenterFailover: true };
                     (failover ? withFailover : withoutFailover).Add(location.Datacenter);
 
                     if (location.Rack != null)
@@ -375,7 +373,7 @@ namespace Cassandra
                         localRacks.Add(location);
                     }
                 }
-                else if (chain.Any(p => p is DefaultLoadBalancingPolicy))
+                else if (policy is DefaultLoadBalancingPolicy)
                 {
                     withoutLocalDc = true;
                 }

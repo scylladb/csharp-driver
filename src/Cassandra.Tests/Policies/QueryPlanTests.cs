@@ -176,22 +176,18 @@ namespace Cassandra.Tests.Policies
 
         private static IEnumerable<TestCaseData> BuiltInPolicies()
         {
-            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new RoundRobinPolicy())).SetName("{m}(RoundRobinPolicy)");
-            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new DCAwareRoundRobinPolicy("dc1"))).SetName("{m}(DCAwareRoundRobinPolicy)");
-            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1")))).SetName("{m}(TokenAwarePolicy)");
+            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => TestHelper.RoundRobinPolicy())).SetName("{m}(DefaultLoadBalancingPolicyWithoutTokenAwareness)");
             yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new DefaultLoadBalancingPolicy("dc1"))).SetName("{m}(DefaultLoadBalancingPolicy)");
         }
 
         private static IEnumerable<TestCaseData> RoundRobinPolicies()
         {
-            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new RoundRobinPolicy())).SetName("{m}(RoundRobinPolicy)");
-            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new DCAwareRoundRobinPolicy("dc1"))).SetName("{m}(DCAwareRoundRobinPolicy)");
+            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => TestHelper.RoundRobinPolicy())).SetName("{m}(DefaultLoadBalancingPolicyWithoutTokenAwareness)");
             yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new DefaultLoadBalancingPolicy("dc1"))).SetName("{m}(DefaultLoadBalancingPolicy)");
         }
 
         private static IEnumerable<TestCaseData> TokenAwarePolicies()
         {
-            yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1")))).SetName("{m}(TokenAwarePolicy)");
             yield return new TestCaseData((Func<ILoadBalancingPolicy>)(() => new DefaultLoadBalancingPolicy("dc1"))).SetName("{m}(DefaultLoadBalancingPolicy)");
         }
 

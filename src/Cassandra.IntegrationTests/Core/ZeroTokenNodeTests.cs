@@ -152,7 +152,7 @@ namespace Cassandra.IntegrationTests.Core
         {
             var localDc = Cluster.AllHosts().First(h => h.Tokens.Any()).Datacenter;
             var cluster = GetNewTemporaryCluster(
-                b => b.WithLoadBalancingPolicy(new TokenAwarePolicy(new DCAwareRoundRobinPolicy(localDc))));
+                b => b.WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(localDc)));
             var session = cluster.Connect(KeyspaceName);
             var insert = session.Prepare($"INSERT INTO {ZeroTokenNodeTests.TableName} (k, v) VALUES (?, ?)");
 
@@ -171,7 +171,7 @@ namespace Cassandra.IntegrationTests.Core
         [Order(4)]
         public void Should_UseZeroTokenNode_As_Coordinator_When_RoutingIsNotTokenAware()
         {
-            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new RoundRobinPolicy()));
+            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false })));
             var session = cluster.Connect(KeyspaceName);
             var coordinators = new HashSet<string>();
 
@@ -238,7 +238,7 @@ namespace Cassandra.IntegrationTests.Core
         {
             // The driver trusts the connection pools rather than the server status change events,
             // so the node has to be part of the query plan for its state to be tracked.
-            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new RoundRobinPolicy()));
+            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false })));
             var session = cluster.Connect(KeyspaceName);
             var zeroTokenHost = cluster.AllHosts().Single(h => h.Address.Address.ToString() == ZeroTokenAddress);
             var query = new SimpleStatement($"SELECT k, v FROM {ZeroTokenNodeTests.TableName} WHERE k = 1");

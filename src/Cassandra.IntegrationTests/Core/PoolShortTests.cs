@@ -56,7 +56,7 @@ namespace Cassandra.IntegrationTests.Core
                         .SetHeartBeatInterval(0))
                     .WithRetryPolicy(AlwaysIgnoreRetryPolicy.Instance)
                     .WithSocketOptions(new SocketOptions().SetReadTimeoutMillis(0).SetStreamMode(useStreamMode))
-                    .WithLoadBalancingPolicy(new RoundRobinPolicy());
+                    .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }));
                 using (var cluster = builder.Build())
                 {
                     var session = (IInternalSession)cluster.Connect();

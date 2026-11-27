@@ -239,10 +239,10 @@ do not reflect where a tablet keyspace stores its data. The
 `GetReplicas(byte[] partitionKey)` overloads are unchanged: without a keyspace,
 they return the primary replica from the token map.
 
-`TokenAwarePolicy` still routes using the token map when no tablet of the table
-is cached, and the server's response lets the driver learn the tablet for later
-queries. When other tablets of the table are cached but not the one owning the
-partition key, `TokenAwarePolicy` uses its child policy's query plan.
+The token-aware `DefaultLoadBalancingPolicy` still routes using the token map when no
+tablet of the table is cached, and the server's response lets the driver learn the
+tablet for later queries. When other tablets of the table are cached but not the one
+owning the partition key, it builds the plan of a request without a routing key.
 
 ### Column types with custom type serializers
 
@@ -359,8 +359,9 @@ The `DCAwareRoundRobinPolicy(string localDc, int usedHostsPerRemoteDc)` construc
 the `UsedHostsPerRemoteDc` property are removed, as announced when they were deprecated
 in 3.9 (see the 3.9 section below). Query plans of `DCAwareRoundRobinPolicy` never
 contain nodes of the other datacenters, only those of the local datacenter and the nodes
-whose datacenter is unknown; use `new DCAwareRoundRobinPolicy(localDc)`. Datacenter
-failover is a decision for the application or its operations, not for the driver.
+whose datacenter is unknown. `DCAwareRoundRobinPolicy` itself is removed: see
+"`TokenAwarePolicy`, `DCAwareRoundRobinPolicy` and `RoundRobinPolicy` are removed"
+below, and `DefaultLoadBalancingPolicyOptions.DatacenterFailover` for failover.
 
 #### `RowSet.Dispose` and the legacy `Row` members
 
@@ -701,8 +702,8 @@ two methods, and `IExtendedLoadBalancingPolicy` is removed:
   node and speculative executions, or when `Pick` returns `null`. The driver calls it at
   most once per request, only when the plan goes past the pick, and skips the node of
   `Pick` if it comes again. It should return every target the request can use,
-  including the one of `Pick`: a wrapping policy such as `TokenAwarePolicy` can pick a
-  replica instead and take the other nodes from the fallback only.
+  including the one of `Pick`: a policy that wraps another one can pick a replica
+  instead and take the other nodes from the fallback only.
 
 To migrate a policy, rename `NewQueryPlan` to `Fallback` and implement `Pick` to choose
 the first target without building the rest of the plan. A policy that rotates through
@@ -763,14 +764,11 @@ child policy of the default load balancing policy, used it to infer the local da
 from the node the driver first connected to when none was given, and to check that a
 given datacenter exists.
 
-`DCAwareRoundRobinPolicy` now requires its local datacenter: the parameterless
-constructor is removed, and a null or empty name throws an `ArgumentException`. To use
-the nodes of every datacenter, use `RoundRobinPolicy`.
+`DCAwareRoundRobinPolicy` and `RoundRobinPolicy` are removed, as described below.
 
 The default load balancing policy without a local datacenter now treats every node as
-local, as ScyllaDB's Rust driver does: it wraps a `TokenAwarePolicy` whose child policy
-is a `RoundRobinPolicy` instead of a `DCAwareRoundRobinPolicy`, so its query plans
-contain the nodes of every datacenter, and the driver opens a local connection pool to
+local, as ScyllaDB's Rust driver does, so its query plans contain the nodes of every
+datacenter, and the driver opens a local connection pool to
 each of them. This applies to `Policies.DefaultLoadBalancingPolicy`, to the policy the
 driver uses when none is configured, and to `new DefaultLoadBalancingPolicy(localDc)`
 and `Policies.NewDefaultLoadBalancingPolicy(localDc)` with a null or empty `localDc`. An
@@ -803,9 +801,8 @@ treats as local, or the policy has `DatacenterFailover`, described below, which 
 them to the other datacenters. When it's the policy of the default execution profile,
 connecting with a keyspace, as in `cluster.Connect("ks")`, fails too, with the same
 exception, unless the policy fails over: the session borrows a connection when it
-connects, to fail fast. The warnings only look into
-the driver's own wrapper policies, so a policy of your own that wraps another one gets
-none.
+connects, to fail fast. This warning only looks at the driver's own policy, so a policy
+of your own, even one that wraps a `DefaultLoadBalancingPolicy`, gets none.
 
 The driver configuration report no longer reports an inferred datacenter: without a
 local datacenter, it reports no datacenter preference.
@@ -858,6 +855,49 @@ When it connects, the driver also warns when the local rack of a policy matches 
 of its local datacenter. The driver configuration report reports a local rack as a rack
 preference, the replicas' order without shuffling as `replica-set`, datacenter failover
 as a fallback to the other nodes, and a policy without token awareness as custom.
+
+### `TokenAwarePolicy`, `DCAwareRoundRobinPolicy` and `RoundRobinPolicy` are removed
+
+`DefaultLoadBalancingPolicy` is the one load balancing policy of the driver, as
+`DefaultPolicy` is in ScyllaDB's Rust driver: `TokenAwarePolicy`,
+`DCAwareRoundRobinPolicy` and `RoundRobinPolicy` are removed, and the default policy has
+their behaviors as options:
+
+| Removed | Replacement |
+|---|---|
+| `new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1"))` | `new DefaultLoadBalancingPolicy("dc1")` |
+| `new TokenAwarePolicy(new RoundRobinPolicy())` | `Policies.DefaultLoadBalancingPolicy` |
+| `new DCAwareRoundRobinPolicy("dc1")` | `new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc1", TokenAware = false })` |
+| `new RoundRobinPolicy()` | `new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false })` |
+
+`TokenAwarePolicy(new MyPolicy())`, which put the replicas of a request that the
+application's policy treated as local before the rest of its plan, has no replacement.
+The application's policy chooses the replicas itself, from the `MetadataSnapshot` it
+receives, with its own rule for which ones are local:
+
+```csharp
+public RoutingTarget? Pick(RoutingInfo routing, MetadataSnapshot metadata)
+{
+    if (routing?.RoutingKey != null)
+    {
+        // The replicas of the request, with their shard for a tablet
+        foreach (var replica in metadata.GetReplicas(routing))
+        {
+            if (IsLocal(replica.Host))
+            {
+                return replica;
+            }
+        }
+    }
+
+    return PickWithoutReplicas(routing, metadata);
+}
+```
+
+`Fallback` returns the local replicas the same way before the other nodes. To spread the
+requests across the replicas, start from a random one, unless `routing.ShouldRouteAsLwt`
+is true: a lightweight transaction should try them in the same order every time, so that
+clients send it to the same replica first.
 
 ### `ExecuteAsync` returns `AsyncRowSet`
 

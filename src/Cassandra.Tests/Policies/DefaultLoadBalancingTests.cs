@@ -217,56 +217,6 @@ namespace Cassandra.Tests.Policies
             Assert.That(plan.Skip(1).Select(t => t.Shard), Is.All.Null);
         }
 
-        [TestCase(null)]
-        [TestCase("dc1")]
-        public void Should_Build_The_Same_Plans_As_The_Token_Aware_Chain(string localDc)
-        {
-            ILoadBalancingPolicy chain = string.IsNullOrEmpty(localDc)
-                ? new TokenAwarePolicy(new RoundRobinPolicy())
-                : new TokenAwarePolicy(new DCAwareRoundRobinPolicy(localDc));
-            var policy = new DefaultLoadBalancingPolicy(localDc);
-            var snapshot = Snapshot(Replica(4), Replica(3), Replica(1));
-
-            // Requests routed as lightweight transactions have the same plan every time
-            foreach (var routing in new[]
-                     {
-                         new RoutingInfo { IsConfirmedLwt = true },
-                         new RoutingInfo { RoutingKey = Key, IsConfirmedLwt = true }
-                     })
-            {
-                CollectionAssert.AreEqual(
-                    chain.Fallback(routing, snapshot).Select(Address),
-                    policy.Fallback(routing, snapshot).Select(Address));
-                Assert.AreEqual(chain.Pick(routing, snapshot), policy.Pick(routing, snapshot));
-            }
-
-            // Other requests start from a random replica or rotate through the nodes, among the same nodes in the same
-            // groups: the local replicas, then the other nodes
-            var localReplicas = Hosts.Where(h => policy.IsLocal(h) && h != Hosts[1])
-                                     .Select(TestHelper.GetLastAddressByte)
-                                     .ToArray();
-            for (var i = 0; i < 20; i++)
-            {
-                var withKey = new RoutingInfo { RoutingKey = Key, Consistency = ConsistencyLevel.Quorum };
-                var chainPlan = chain.Fallback(withKey, snapshot).Select(Address).ToList();
-                var plan = policy.Fallback(withKey, snapshot).Select(Address).ToList();
-                CollectionAssert.AreEquivalent(localReplicas, plan.Take(localReplicas.Length));
-                CollectionAssert.AreEquivalent(chainPlan.Take(localReplicas.Length), plan.Take(localReplicas.Length));
-                CollectionAssert.AreEquivalent(chainPlan, plan);
-                Assert.That(Address(policy.Pick(withKey, snapshot).Value), Is.AnyOf(localReplicas));
-
-                var withoutKey = new RoutingInfo { Consistency = ConsistencyLevel.Quorum };
-                CollectionAssert.AreEquivalent(
-                    chain.Fallback(withoutKey, snapshot).Select(Address),
-                    policy.Fallback(withoutKey, snapshot).Select(Address));
-            }
-
-            foreach (var host in Hosts)
-            {
-                Assert.AreEqual(chain.Distance(host), policy.Distance(host));
-            }
-        }
-
         [Test]
         public void Should_Treat_A_Node_Without_Datacenter_As_Local_Until_It_Gets_One()
         {
