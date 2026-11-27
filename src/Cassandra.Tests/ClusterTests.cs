@@ -22,6 +22,7 @@ using System.Net;
 
 using Cassandra.Connections.Control;
 using Cassandra.ExecutionProfiles;
+using Cassandra.SessionManagement;
 using Cassandra.Tests.Connections.TestHelpers;
 
 using Moq;
@@ -120,124 +121,147 @@ namespace Cassandra.Tests
             }
         }
 
-        static object[] _hostDistanceTestData = new object[]
+        [Test]
+        public void Connect_Should_Give_The_Hosts_The_Distances_Of_The_Host_Distance_Evaluator()
         {
-            // Test Case 1
-            new object[]
+            // The fake control connection's nodes are in dc1
+            var distances = new Dictionary<string, HostDistance?>
             {
-                // LBP data
-                new []
-                {
-                    new Dictionary<string, HostDistance>
-                    {
-                        { "127.0.0.1", HostDistance.Ignored },
-                        { "127.0.0.2", HostDistance.Local },
-                        { "127.0.0.3", HostDistance.Ignored }
-                    },
-
-                    new Dictionary<string, HostDistance>
-                    {
-                        { "127.0.0.1", HostDistance.Local },
-                        { "127.0.0.2", HostDistance.Local },
-                        { "127.0.0.3", HostDistance.Remote }
-                    },
-
-                    new Dictionary<string, HostDistance>
-                    {
-                        { "127.0.0.1", HostDistance.Remote },
-                        { "127.0.0.2", HostDistance.Ignored },
-                        { "127.0.0.3", HostDistance.Local }
-                    }
-                },
-
-                // Expected result
-                new Dictionary<string, HostDistance>
-                {
-                    { "127.0.0.1", HostDistance.Local },
-                    { "127.0.0.2", HostDistance.Local },
-                    { "127.0.0.3", HostDistance.Local }
-                }
-            },
-
-            // Test Case 2
-            new object[]
-            {
-                // LBP data
-                new []
-                {
-                    new Dictionary<string, HostDistance>
-                    {
-                        { "127.0.0.1", HostDistance.Ignored },
-                        { "127.0.0.2", HostDistance.Remote },
-                        { "127.0.0.3", HostDistance.Remote }
-                    },
-
-                    new Dictionary<string, HostDistance>
-                    {
-                        { "127.0.0.1", HostDistance.Ignored },
-                        { "127.0.0.2", HostDistance.Ignored },
-                        { "127.0.0.3", HostDistance.Remote }
-                    },
-
-                    new Dictionary<string, HostDistance>
-                    {
-                        { "127.0.0.1", HostDistance.Ignored },
-                        { "127.0.0.2", HostDistance.Ignored },
-                        { "127.0.0.3", HostDistance.Local }
-                    }
-                },
-                // Expected result
-                new Dictionary<string, HostDistance>
-                {
-                    { "127.0.0.1", HostDistance.Ignored },
-                    { "127.0.0.2", HostDistance.Remote },
-                    { "127.0.0.3", HostDistance.Local }
-                }
-            }
-        };
-
-        [Test, TestCaseSource(nameof(ClusterUnitTests._hostDistanceTestData))]
-        public void Should_OnlyDisposePoliciesOnce_When_NoProfileIsProvided(
-            Dictionary<string, HostDistance>[] lbpData, Dictionary<string, HostDistance> expected)
-        {
-            var lbps = lbpData.Select(lbp => new FakeHostDistanceLbp(lbp)).ToList();
-            var testConfig = new TestConfigurationBuilder()
+                { "127.0.0.1", null },
+                { "127.0.0.2", HostDistance.Ignored },
+                { "127.0.0.3", HostDistance.Remote }
+            };
+            var testConfig = new TestConfigurationBuilder
             {
                 ControlConnectionFactory = new FakeControlConnectionFactory(),
                 ConnectionFactory = new FakeConnectionFactory(),
                 Policies = new Cassandra.Policies(
-                    lbps[0],
+                    new DefaultLoadBalancingPolicy("dc2"),
                     new ConstantReconnectionPolicy(50),
                     new DefaultRetryPolicy(),
                     NoSpeculativeExecutionPolicy.Instance,
                     new AtomicMonotonicTimestampGenerator(),
                     null),
-                ExecutionProfiles = lbps.Skip(1).Select(
-                    (lbp, idx) => new
+                ExecutionProfiles = new Dictionary<string, IExecutionProfile>
+                {
                     {
-                        idx,
-                        a = new ExecutionProfile(null, null, null, lbp, null, null)
-                            as IExecutionProfile
-                    }).ToDictionary(obj => obj.idx.ToString(), obj => obj.a)
+                        "profile",
+                        new ExecutionProfile(null, null, null, new DefaultLoadBalancingPolicy("dc1"), null, null)
+                    }
+                },
+                HostDistanceEvaluator = host => distances[host.Address.Address.ToString()]
             }.Build();
             var initializerMock = Mock.Of<IInitializer>();
             Mock.Get(initializerMock)
                 .Setup(i => i.ContactPoints)
-                .Returns(lbpData.SelectMany(dict => dict.Keys).Distinct().Select(addr => new IPEndPoint(IPAddress.Parse(addr), 9042)).ToList);
+                .Returns(distances.Keys.Select(address => new IPEndPoint(IPAddress.Parse(address), 9042)).ToList);
             Mock.Get(initializerMock)
                 .Setup(i => i.GetConfiguration())
                 .Returns(testConfig);
 
-            var cluster = Cluster.BuildFrom(initializerMock, new List<string>(), testConfig);
+            using var cluster = Cluster.BuildFrom(initializerMock, new List<string>(), testConfig);
             cluster.Connect();
-            cluster.Dispose();
 
+            // The node the evaluator keeps the distance of is local, whatever the policies' datacenters
+            var expected = new Dictionary<string, HostDistance>
+            {
+                { "127.0.0.1", HostDistance.Local },
+                { "127.0.0.2", HostDistance.Ignored },
+                { "127.0.0.3", HostDistance.Remote }
+            };
             foreach (var h in cluster.AllHosts())
             {
                 Assert.AreEqual(expected[h.Address.Address.ToString()], h.GetDistanceUnsafe());
             }
         }
 
+
+        [Test]
+        public void Connect_Should_Give_The_Same_Distances_And_Warm_Up_The_Same_Pools_Whatever_The_Routing_Policies()
+        {
+            // The connection configuration stays the same: the evaluator keeps full pools in dc1
+            var withDefaultPolicy = ClusterUnitTests.ConnectAndGetPools(config => { });
+            var withWrappedPolicy = ClusterUnitTests.ConnectAndGetPools(config => config.Policies = new Cassandra.Policies(
+                new DelegatingLbp(new DefaultLoadBalancingPolicy("dc1")),
+                new ConstantReconnectionPolicy(50),
+                new DefaultRetryPolicy(),
+                NoSpeculativeExecutionPolicy.Instance,
+                new AtomicMonotonicTimestampGenerator(),
+                null));
+            var withRoutingProfile = ClusterUnitTests.ConnectAndGetPools(
+                config => config.ExecutionProfiles = new Dictionary<string, IExecutionProfile>
+                {
+                    {
+                        "routing",
+                        new ExecutionProfile(null, null, null, new RandomOrderLbp(), null, null)
+                    }
+                });
+
+            var expected = new Dictionary<string, HostDistance>
+            {
+                { "127.0.0.1", HostDistance.Local },
+                { "127.0.0.2", HostDistance.Local },
+                { "127.0.0.3", HostDistance.Remote }
+            };
+            foreach (var (distances, pools) in new[] { withDefaultPolicy, withWrappedPolicy, withRoutingProfile })
+            {
+                CollectionAssert.AreEquivalent(expected, distances);
+
+                // A session warms up the pools of the local nodes when it connects, sized for their distance
+                CollectionAssert.AreEquivalent(new[] { "127.0.0.1", "127.0.0.2" }, pools);
+            }
+        }
+
+        /// <summary>
+        /// Connects to a cluster whose nodes are in dc1, but for 127.0.0.3 in dc2, with an evaluator that makes the
+        /// nodes of dc2 remote, and returns the distances of the nodes and the addresses of the pools of a session.
+        /// </summary>
+        private static (Dictionary<string, HostDistance> Distances, List<string> Pools) ConnectAndGetPools(
+            Action<TestConfigurationBuilder> configure)
+        {
+            var addresses = new[] { "127.0.0.1", "127.0.0.2", "127.0.0.3" };
+            var builder = new TestConfigurationBuilder
+            {
+                ControlConnectionFactory = new FakeControlConnectionFactory
+                {
+                    Datacenters = new Dictionary<string, string> { { "127.0.0.3", "dc2" } }
+                },
+                ConnectionFactory = new FakeConnectionFactory(),
+                HostDistanceEvaluator = host => host.Datacenter == "dc1" ? HostDistance.Local : HostDistance.Remote
+            };
+            configure(builder);
+            var testConfig = builder.Build();
+            var initializerMock = Mock.Of<IInitializer>();
+            Mock.Get(initializerMock)
+                .Setup(i => i.ContactPoints)
+                .Returns(addresses.Select(address => new IPEndPoint(IPAddress.Parse(address), 9042)).ToList);
+            Mock.Get(initializerMock).Setup(i => i.GetConfiguration()).Returns(testConfig);
+
+            using var cluster = Cluster.BuildFrom(initializerMock, new List<string>(), testConfig);
+            var session = (IInternalSession)cluster.Connect();
+
+            var distances = cluster.AllHosts().ToDictionary(h => h.Address.Address.ToString(), h => h.GetDistanceUnsafe());
+            var pools = session.GetPools().Select(p => p.Key.Address.ToString()).ToList();
+            return (distances, pools);
+        }
+
+        /// <summary>
+        /// A policy of an application that only routes, through the policy it wraps.
+        /// </summary>
+        private sealed class DelegatingLbp : ILoadBalancingPolicy
+        {
+            private readonly ILoadBalancingPolicy _policy;
+
+            public DelegatingLbp(ILoadBalancingPolicy policy)
+            {
+                _policy = policy;
+            }
+
+            public RoutingTarget? Pick(RoutingInfo routing, MetadataSnapshot metadata) => _policy.Pick(routing, metadata);
+
+            public IEnumerable<RoutingTarget> Fallback(RoutingInfo routing, MetadataSnapshot metadata) =>
+                _policy.Fallback(routing, metadata);
+        }
 
         [Test]
         public void Should_RemoveSessionFromCluster_When_SessionIsDisposed()
@@ -272,20 +296,11 @@ namespace Cassandra.Tests
             Assert.AreEqual(0, cluster.InternalRef.GetConnectedSessions().Count());
         }
 
-        internal class FakeHostDistanceLbp : ILoadBalancingPolicy
+        /// <summary>
+        /// A policy that tries every host in a random order.
+        /// </summary>
+        internal class RandomOrderLbp : ILoadBalancingPolicy
         {
-            private readonly IDictionary<string, HostDistance> _distances;
-
-            public FakeHostDistanceLbp(IDictionary<string, HostDistance> distances)
-            {
-                _distances = distances;
-            }
-
-            public HostDistance Distance(Host host)
-            {
-                return _distances[host.Address.Address.ToString()];
-            }
-
             public RoutingTarget? Pick(RoutingInfo routing, MetadataSnapshot cluster)
             {
                 foreach (var target in Fallback(routing, cluster))
@@ -300,7 +315,6 @@ namespace Cassandra.Tests
             {
                 return cluster.Hosts
                     .OrderBy(h => Guid.NewGuid().GetHashCode())
-                    .Take(_distances.Count)
                     .Select(h => new RoutingTarget(h, null));
             }
         }

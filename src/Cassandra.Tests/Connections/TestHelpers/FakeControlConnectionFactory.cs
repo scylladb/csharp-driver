@@ -29,6 +29,11 @@ namespace Cassandra.Tests.Connections.TestHelpers
 {
     internal class FakeControlConnectionFactory : IControlConnectionFactory
     {
+        /// <summary>
+        /// The datacenter of each node, by address, or null when every node is in dc1.
+        /// </summary>
+        public IReadOnlyDictionary<string, string> Datacenters { get; set; }
+
         public IControlConnection Create(
             IInternalCluster cluster,
             IProtocolEventDebouncer protocolEventDebouncer,
@@ -48,7 +53,9 @@ namespace Cassandra.Tests.Connections.TestHelpers
                     foreach (var connectionEndpoint in connectionEndpoints)
                     {
                         var endpt = connectionEndpoint.GetHostIpEndPointWithFallback();
-                        var row = BuildRow();
+                        string datacenter = null;
+                        Datacenters?.TryGetValue(endpt.Address.ToString(), out datacenter);
+                        var row = BuildRow(datacenter ?? "dc1");
                         var host = metadata.AddOrUpdateHost(row.GetValue<Guid>("host_id"), endpt, cp, row);
                         Mock.Get(cc).Setup(c => c.Host).Returns(host);
                     }
@@ -59,12 +66,12 @@ namespace Cassandra.Tests.Connections.TestHelpers
             return cc;
         }
 
-        private IRow BuildRow(Guid? hostId = null)
+        private IRow BuildRow(string datacenter)
         {
             return new TestHelper.DictionaryBasedRow(new Dictionary<string, object>
             {
-                { "host_id", hostId ?? Guid.NewGuid() },
-                { "data_center", "dc1"},
+                { "host_id", Guid.NewGuid() },
+                { "data_center", datacenter },
                 { "rack", "rack1" },
                 { "release_version", "3.11.1" },
                 { "tokens", new List<string> { "1" }}

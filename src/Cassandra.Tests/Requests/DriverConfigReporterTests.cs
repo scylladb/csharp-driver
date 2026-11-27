@@ -185,65 +185,32 @@ namespace Cassandra.Tests.Requests
         }
 
         [Test]
-        public void Should_ReportTheConnectionNodePreference_When_EveryProfileAgrees()
+        public void Should_OmitTheConnectionNodePreference()
         {
-            // Pool membership follows the load balancing policies, so with one locality in play the connections
-            // are held to it. Reported at both levels: here it describes pooling, under query.load-balancing it
-            // describes routing.
-            var report = DriverConfigReporterTests.BuildReport(
-                DriverConfigReporterTests.WithPolicies(
-                    loadBalancingPolicy: new DefaultLoadBalancingPolicy("dc1")));
-
-            var preference = report["connection"]["node-preference"];
-            Assert.AreEqual("dc", preference["type"].Value<string>());
-            Assert.AreEqual("dc1", preference["local-dc"].Value<string>());
-            Assert.IsTrue(JToken.DeepEquals(preference, report["query"]["load-balancing"]["node-preference"]));
-            DriverConfigReporterTests.AssertConformsToSchema(report);
-        }
-
-        [Test]
-        public void Should_OmitTheConnectionNodePreference_When_ProfilesDisagree()
-        {
-            // Cluster.RetrieveAndSetDistance gives a host the closest distance any profile assigns it, so with
-            // two datacenters in play no single locality describes the connections. The default profile's own
-            // preference still stands under query.load-balancing, which is about routing.
-            var config = new TestConfigurationBuilder
+            // Every host is pooled as local, whatever the datacenter the policy routes to, unless a host distance
+            // evaluator, which the report can't describe, says otherwise. The policy's preference is reported under
+            // query.load-balancing, where it describes routing.
+            foreach (var evaluator in new Func<Host, HostDistance?>[] { null, _ => HostDistance.Remote })
             {
-                Policies = new Cassandra.Policies(
-                    new DefaultLoadBalancingPolicy("dc1"),
-                    Cassandra.Policies.DefaultReconnectionPolicy,
-                    Cassandra.Policies.DefaultRetryPolicy,
-                    Cassandra.Policies.DefaultSpeculativeExecutionPolicy,
-                    Cassandra.Policies.DefaultTimestampGenerator,
-                    null),
-                ExecutionProfiles = new Dictionary<string, IExecutionProfile>
+                var config = new TestConfigurationBuilder
                 {
-                    {
-                        "other",
-                        new ExecutionProfileBuilder()
-                            .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy("dc2"))
-                            .CastToClass()
-                            .Build()
-                    }
-                }
-            }.Build();
+                    Policies = new Cassandra.Policies(
+                        new DefaultLoadBalancingPolicy("dc1"),
+                        Cassandra.Policies.DefaultReconnectionPolicy,
+                        Cassandra.Policies.DefaultRetryPolicy,
+                        Cassandra.Policies.DefaultSpeculativeExecutionPolicy,
+                        Cassandra.Policies.DefaultTimestampGenerator,
+                        null),
+                    HostDistanceEvaluator = evaluator
+                }.Build();
 
-            var report = DriverConfigReporterTests.BuildReport(config);
+                var report = DriverConfigReporterTests.BuildReport(config);
 
-            Assert.IsNull(report["connection"]["node-preference"]);
-            Assert.AreEqual("dc1", report["query"]["load-balancing"]["node-preference"]["local-dc"].Value<string>());
-            DriverConfigReporterTests.AssertConformsToSchema(report);
-        }
-
-        [Test]
-        public void Should_OmitTheConnectionNodePreference_When_APolicyExpressesNoLocality()
-        {
-            // Without a local datacenter every host is local, so there is no locality to report.
-            var report = DriverConfigReporterTests.BuildReport(
-                DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: TestHelper.RoundRobinPolicy()));
-
-            Assert.IsNull(report["connection"]["node-preference"]);
-            DriverConfigReporterTests.AssertConformsToSchema(report);
+                Assert.IsNull(report["connection"]["node-preference"]);
+                Assert.AreEqual(
+                    "dc1", report["query"]["load-balancing"]["node-preference"]["local-dc"].Value<string>());
+                DriverConfigReporterTests.AssertConformsToSchema(report);
+            }
         }
 
         [Test]
@@ -1291,11 +1258,6 @@ namespace Cassandra.Tests.Requests
 
         private class FakeLoadBalancingPolicy : ILoadBalancingPolicy
         {
-            public HostDistance Distance(Host host)
-            {
-                return HostDistance.Local;
-            }
-
             public RoutingTarget? Pick(RoutingInfo routing, MetadataSnapshot cluster)
             {
                 foreach (var target in Fallback(routing, cluster))

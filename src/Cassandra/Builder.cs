@@ -49,6 +49,7 @@ namespace Cassandra
         private string _defaultKeyspace;
 
         private ILoadBalancingPolicy _loadBalancingPolicy;
+        private Func<Host, HostDistance?> _hostDistance;
         private ITimestampGenerator _timestampGenerator;
         private IColumnEncryptionPolicy _columnEncryptionPolicy;
         private int _port = ProtocolOptions.DefaultPort;
@@ -185,6 +186,7 @@ namespace Cassandra
                 _allowBetaProtocolVersions,
                 requestTracker: _requestTracker,
                 driverConfigReportingEnabled: _driverConfigReportingEnabled);
+            config.HostDistanceEvaluator = _hostDistance;
 
             return config;
         }
@@ -533,6 +535,42 @@ namespace Cassandra
         public Builder WithBetaProtocolVersions()
         {
             _allowBetaProtocolVersions = true;
+            return this;
+        }
+
+        /// <summary>
+        /// Sets an evaluator of the distance of each node, which decides whether the driver connects to it and the
+        /// size of its connection pool, as configured with <see cref="PoolingOptions"/>:
+        /// <list type="bullet">
+        /// <item><see cref="HostDistance.Local"/>: the driver opens the node's pool when a session connects, with
+        /// <see cref="PoolingOptions.SetWarmup"/>, which is on by default.</item>
+        /// <item><see cref="HostDistance.Remote"/>: the driver opens it when a request is first routed to the node.
+        /// </item>
+        /// <item><see cref="HostDistance.Ignored"/>: the driver opens no pool to the node, and skips it in query
+        /// plans. When the driver starts, the control connection can still connect to it if it's a contact point.
+        /// </item>
+        /// </list>
+        /// <para>
+        /// By default, every node is local, whatever the load balancing policies, which only route requests: with pool
+        /// warmup, a session opens a pool to every node when it connects. To only keep full pools in one datacenter,
+        /// return <see cref="HostDistance.Remote"/> for the nodes of the others:
+        /// </para>
+        /// <code>
+        /// .WithHostDistanceEvaluator(
+        ///     host => host.Datacenter is null or "dc1" ? HostDistance.Local : HostDistance.Remote)
+        /// </code>
+        /// <para>
+        /// The nodes it returns null for are local, even when it returned another distance for them before. The driver
+        /// calls it whenever it gets the distance of a node, including for each node a request tries, so it should be
+        /// fast; it can return a different distance over time, which the driver uses the next time it gets the node's
+        /// distance. The distances don't change the order of the query plans, but an ignored node is skipped.
+        /// </para>
+        /// </summary>
+        /// <param name="evaluator">The evaluator, or null to remove it.</param>
+        /// <returns>this Builder</returns>
+        public Builder WithHostDistanceEvaluator(Func<Host, HostDistance?> evaluator)
+        {
+            _hostDistance = evaluator;
             return this;
         }
 

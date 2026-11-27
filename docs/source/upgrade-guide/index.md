@@ -192,9 +192,9 @@ explicit `SslProtocols` value continue to use that configured value.
 
 ### Host distance changes
 
-Connection pools now recover when a load balancing policy temporarily ignores a
-host and later treats it as local or remote again, including when the pool was
-empty or still draining its old connections.
+Connection pools now recover when a host's distance is temporarily ignored, and
+later local or remote again, including when the pool was empty or still draining
+its old connections.
 
 ### Table-aware replica resolution
 
@@ -898,6 +898,51 @@ public RoutingTarget? Pick(RoutingInfo routing, MetadataSnapshot metadata)
 requests across the replicas, start from a random one, unless `routing.ShouldRouteAsLwt`
 is true: a lightweight transaction should try them in the same order every time, so that
 clients send it to the same replica first.
+
+### `ILoadBalancingPolicy.Distance` is removed
+
+`Distance(Host)` is removed from `ILoadBalancingPolicy`, and from the driver's policies.
+A load balancing policy only routes requests: it no longer decides which nodes the
+driver connects to, and the size of their pools.
+
+Every node is now `Local`, whatever the load balancing policies, unless a host distance
+evaluator returns another distance for it: a policy that wraps another one, or an
+execution profile with another policy, doesn't change which nodes the driver connects
+to. With the driver's policies, the nodes of the other datacenters were `Remote` when
+the policy had a local datacenter, which gave them smaller pools, opened when a request
+is first routed to them.
+
+To decide the distance of some nodes yourself, set an evaluator with
+`Builder.WithHostDistanceEvaluator()`. It returns the distance of a node, or null to
+keep it local. To keep the previous distances of a policy with a local datacenter:
+
+```csharp
+Cluster.Builder()
+       .AddContactPoint("127.0.0.1")
+       .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy("dc1"))
+       .WithHostDistanceEvaluator(host => host.Datacenter is null or "dc1" ? HostDistance.Local : HostDistance.Remote)
+       .Build();
+```
+
+An application whose policy had a `Distance` method can keep its distances in one line:
+
+```csharp
+var policy = new MyPolicy();
+Cluster.Builder()
+       .AddContactPoint("127.0.0.1")
+       .WithLoadBalancingPolicy(policy)
+       .WithHostDistanceEvaluator(host => policy.Distance(host))
+       .Build();
+```
+
+- **Custom policies** delete their `Distance` method, or keep it as a method of their
+  own, for the evaluator. An explicit interface implementation of it no longer compiles.
+- **Without an evaluator, every node is now `Local`**, including with a policy that has
+  a local datacenter, such as `new DefaultLoadBalancingPolicy("dc1")`: with pool warmup,
+  which is on by default, a session then opens a pool to every node when it connects.
+  Without an evaluator, the driver warns when it connects if the nodes are in more than
+  one datacenter, or if an application's own policy still has a `Distance(Host)` method.
+- **A mock of `ILoadBalancingPolicy`** no longer sets up `Distance`.
 
 ### `ExecuteAsync` returns `AsyncRowSet`
 

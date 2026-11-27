@@ -42,7 +42,8 @@ namespace Cassandra.Tests.Policies
         public void Should_Warn_When_A_Policy_Without_Local_Datacenter_Uses_Several_Datacenters()
         {
             var warnings = Cluster.LocalDatacenterWarnings(
-                TwoDatacenters, new ILoadBalancingPolicy[] { Cassandra.Policies.DefaultLoadBalancingPolicy }).ToList();
+                TwoDatacenters, new ILoadBalancingPolicy[] { Cassandra.Policies.DefaultLoadBalancingPolicy }, true)
+                                  .ToList();
 
             Assert.AreEqual(1, warnings.Count);
             Assert.IsTrue(warnings[0].Contains("has no local datacenter"), warnings[0]);
@@ -60,7 +61,7 @@ namespace Cassandra.Tests.Policies
         public void Should_Warn_When_The_Local_Datacenter_Matches_No_Node()
         {
             var warnings = Cluster.LocalDatacenterWarnings(
-                TwoDatacenters, new ILoadBalancingPolicy[] { new DefaultLoadBalancingPolicy("dc3") })
+                TwoDatacenters, new ILoadBalancingPolicy[] { new DefaultLoadBalancingPolicy("dc3") }, true)
                                   .ToList();
 
             Assert.AreEqual(1, warnings.Count);
@@ -75,7 +76,7 @@ namespace Cassandra.Tests.Policies
             var policy = new DefaultLoadBalancingPolicy(
                 new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc3", DatacenterFailover = true });
 
-            var warnings = Cluster.LocalDatacenterWarnings(TwoDatacenters, new ILoadBalancingPolicy[] { policy })
+            var warnings = Cluster.LocalDatacenterWarnings(TwoDatacenters, new ILoadBalancingPolicy[] { policy }, true)
                                   .ToList();
 
             Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
@@ -94,7 +95,7 @@ namespace Cassandra.Tests.Policies
                 new DefaultLoadBalancingPolicy("dc3")
             };
 
-            var warnings = Cluster.LocalDatacenterWarnings(TwoDatacenters, policies).ToList();
+            var warnings = Cluster.LocalDatacenterWarnings(TwoDatacenters, policies, true).ToList();
 
             Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
             Assert.IsTrue(
@@ -103,6 +104,67 @@ namespace Cassandra.Tests.Policies
             Assert.IsTrue(
                 warnings[0].Contains("those using one with failover go to the nodes of the other datacenters"),
                 warnings[0]);
+        }
+
+        [Test]
+        public void Should_Warn_When_An_Application_Policy_Has_A_Distance_Method()
+        {
+            var warnings = Cluster.LocalDatacenterWarnings(
+                OneDatacenter, new ILoadBalancingPolicy[] { new PolicyWithDistance() }).ToList();
+
+            Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
+            Assert.IsTrue(warnings[0].Contains("PolicyWithDistance has a Distance(Host) method"), warnings[0]);
+            Assert.IsTrue(
+                warnings[0].Contains("WithHostDistanceEvaluator(host => policy.Distance(host))"), warnings[0]);
+        }
+
+        [Test]
+        public void Should_Warn_When_An_Application_Policy_Also_Has_A_Generic_Distance_Method()
+        {
+            var warnings = Cluster.LocalDatacenterWarnings(
+                OneDatacenter, new ILoadBalancingPolicy[] { new PolicyWithGenericDistance() }).ToList();
+
+            Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
+            Assert.IsTrue(warnings[0].Contains("PolicyWithGenericDistance has a Distance(Host) method"), warnings[0]);
+        }
+
+        [Test]
+        public void Should_Warn_That_Every_Node_Is_Local_Without_An_Evaluator()
+        {
+            var warnings = Cluster.LocalDatacenterWarnings(
+                TwoDatacenters, new ILoadBalancingPolicy[] { new TestHelper.CustomLoadBalancingPolicy() }).ToList();
+
+            Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
+            Assert.IsTrue(warnings[0].StartsWith("Without a host distance evaluator, every node is local"), warnings[0]);
+            Assert.IsTrue(warnings[0].Contains("with pool warmup"), warnings[0]);
+            Assert.IsTrue(warnings[0].Contains("when it connects: dc1, dc2"), warnings[0]);
+            Assert.IsTrue(warnings[0].Contains("host.Datacenter is null or \"<local datacenter>\""), warnings[0]);
+        }
+
+        [Test]
+        public void Should_Suggest_An_Evaluator_For_The_Local_Datacenter_Of_A_Policy()
+        {
+            var warnings = Cluster.LocalDatacenterWarnings(
+                TwoDatacenters, new ILoadBalancingPolicy[] { new DefaultLoadBalancingPolicy("dc2") }).ToList();
+
+            Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
+            Assert.IsTrue(warnings[0].Contains("every node is local"), warnings[0]);
+            Assert.IsTrue(
+                warnings[0].Contains(
+                    "WithHostDistanceEvaluator(host => host.Datacenter is null or \"dc2\" ? HostDistance.Local : HostDistance.Remote)"),
+                warnings[0]);
+        }
+
+        [Test]
+        public void Should_Not_Warn_About_Distances_In_One_Datacenter_Or_With_An_Evaluator()
+        {
+            var policy = new TestHelper.CustomLoadBalancingPolicy();
+
+            CollectionAssert.IsEmpty(
+                Cluster.LocalDatacenterWarnings(OneDatacenter, new ILoadBalancingPolicy[] { policy }));
+            CollectionAssert.IsEmpty(
+                Cluster.LocalDatacenterWarnings(
+                    TwoDatacenters, new ILoadBalancingPolicy[] { policy, new PolicyWithDistance() }, true));
         }
 
         [Test]
@@ -117,7 +179,7 @@ namespace Cassandra.Tests.Policies
             var policy = new DefaultLoadBalancingPolicy(
                 new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc1", LocalRack = "rack2" });
 
-            var warnings = Cluster.LocalDatacenterWarnings(hosts, new ILoadBalancingPolicy[] { policy }).ToList();
+            var warnings = Cluster.LocalDatacenterWarnings(hosts, new ILoadBalancingPolicy[] { policy }, true).ToList();
 
             Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
             Assert.IsTrue(warnings[0].Contains("The local rack rack2"), warnings[0]);
@@ -168,14 +230,14 @@ namespace Cassandra.Tests.Policies
         public void Should_Not_Warn_When_The_Local_Datacenter_Matches_A_Node()
         {
             Assert.IsEmpty(Cluster.LocalDatacenterWarnings(
-                TwoDatacenters, new[] { Cassandra.Policies.NewDefaultLoadBalancingPolicy("dc2") }));
+                TwoDatacenters, new[] { Cassandra.Policies.NewDefaultLoadBalancingPolicy("dc2") }, true));
         }
 
         [Test]
         public void Should_Not_Warn_For_A_Policy_That_Is_Not_Datacenter_Aware()
         {
             Assert.IsEmpty(Cluster.LocalDatacenterWarnings(
-                TwoDatacenters, new ILoadBalancingPolicy[] { new TestHelper.CustomLoadBalancingPolicy() }));
+                TwoDatacenters, new ILoadBalancingPolicy[] { new TestHelper.CustomLoadBalancingPolicy() }, true));
         }
 
         [Test]
@@ -183,7 +245,8 @@ namespace Cassandra.Tests.Policies
         {
             var warnings = Cluster.LocalDatacenterWarnings(
                 TwoDatacenters,
-                new[] { Cassandra.Policies.DefaultLoadBalancingPolicy, Cassandra.Policies.DefaultLoadBalancingPolicy });
+                new[] { Cassandra.Policies.DefaultLoadBalancingPolicy, Cassandra.Policies.DefaultLoadBalancingPolicy },
+                true);
 
             Assert.AreEqual(1, warnings.Count());
         }
@@ -242,6 +305,22 @@ namespace Cassandra.Tests.Policies
 
             Assert.IsInstanceOf<DefaultLoadBalancingPolicy>(policy);
             Assert.IsNull(PolicyLocation.Of(policy));
+        }
+
+        private class PolicyWithDistance : TestHelper.CustomLoadBalancingPolicy
+        {
+            public HostDistance Distance(Host host)
+            {
+                return HostDistance.Local;
+            }
+        }
+
+        private sealed class PolicyWithGenericDistance : PolicyWithDistance
+        {
+            public T Distance<T>(Host host)
+            {
+                return default;
+            }
         }
 
         private static string[] CaptureWarnings(Action action)

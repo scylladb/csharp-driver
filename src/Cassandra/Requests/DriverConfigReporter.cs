@@ -216,14 +216,9 @@ namespace Cassandra.Requests
             connection["requests"] = Requests(pooling);
             connection["pool"] = Pool(pooling);
 
-            // Which nodes the driver keeps connections to, and at what size, is decided by the load balancing
-            // policies rather than by a session-level setting this driver does not have. Reported only when every
-            // execution profile agrees; see ConnectionNodePreference.
-            var nodePreference = ConnectionNodePreference();
-            if (nodePreference != null)
-            {
-                connection["node-preference"] = nodePreference;
-            }
+            // node-preference is omitted: every node is pooled as local, unless a host distance evaluator, which the
+            // report can't describe, gives it another distance. The policies' preference is reported under
+            // query.load-balancing, where it describes routing.
 
             connection["socket"] = Socket();
             connection["reconnection"] = new JObject { ["policy"] = ReconnectionPolicy() };
@@ -236,42 +231,6 @@ namespace Cassandra.Requests
             }
 
             return connection;
-        }
-
-        /// <summary>
-        /// The locality the connection pools are held to, or <c>null</c> when that is not one answer.
-        /// <para>
-        /// Pool membership and local/remote sizing are cluster-wide rather than per request:
-        /// <c>Cluster.RetrieveAndSetDistance</c> assigns a host the closest distance that <em>any</em> execution
-        /// profile's load balancing policy gives it, so a host any profile treats as local is pooled as local. A
-        /// single preference therefore describes the connections only when every profile asks for the same one,
-        /// and this reports nothing when they disagree or when a policy expresses no locality at all — the
-        /// per-profile answer stays under query.load-balancing, where it describes routing rather than pooling.
-        /// </para>
-        /// </summary>
-        private JObject ConnectionNodePreference()
-        {
-            JObject shared = null;
-            foreach (var requestOptions in _configuration.RequestOptions.Values)
-            {
-                var preference = DriverConfigReporter.NodeLocationPreference(requestOptions.LoadBalancingPolicy);
-
-                if (preference == null)
-                {
-                    return null;
-                }
-
-                if (shared == null)
-                {
-                    shared = preference;
-                }
-                else if (!JToken.DeepEquals(shared, preference))
-                {
-                    return null;
-                }
-            }
-
-            return shared;
         }
 
         private JObject Requests(PoolingOptions pooling)

@@ -70,7 +70,7 @@ namespace Cassandra
 
         private readonly Metadata _metadata;
         private readonly IProtocolEventDebouncer _protocolEventDebouncer;
-        private IReadOnlyList<ILoadBalancingPolicy> _loadBalancingPolicies;
+        private readonly HostDistances _hostDistances;
 
         /// <inheritdoc />
         public event Action<Host> HostAdded;
@@ -199,6 +199,7 @@ namespace Cassandra
         private Cluster(IEnumerable<object> contactPoints, Configuration configuration)
         {
             Configuration = configuration;
+            _hostDistances = new HostDistances(configuration.HostDistanceEvaluator);
             _metadata = new Metadata(configuration);
             var protocolVersion = _maxProtocolVersion;
             if (Configuration.ProtocolOptions.MaxProtocolVersionValue != null &&
@@ -260,8 +261,6 @@ namespace Cassandra
                         loadBalancingPolicies.Add(options.LoadBalancingPolicy);
                         speculativeExecutionPolicies.Add(options.SpeculativeExecutionPolicy);
                     }
-
-                    _loadBalancingPolicies = loadBalancingPolicies.ToList();
 
                     // Only abort the async operations when at least twice the time for ConnectTimeout per host passed
                     var initialAbortTimeout = Configuration.SocketOptions.ConnectTimeoutMillis * 2 * _metadata.Hosts.Count;
@@ -336,7 +335,9 @@ namespace Cassandra
 
         private void WarnAboutLocalDatacenters(IEnumerable<ILoadBalancingPolicy> policies)
         {
-            foreach (var warning in Cluster.LocalDatacenterWarnings(AllHosts(), policies))
+            var warnings = Cluster.LocalDatacenterWarnings(
+                AllHosts(), policies, Configuration.HostDistanceEvaluator != null);
+            foreach (var warning in warnings)
             {
                 Cluster.Logger.Warning("{0}", warning);
             }
@@ -345,10 +346,14 @@ namespace Cassandra
         /// <summary>
         /// Returns the warnings for <paramref name="policies"/>: a default policy without a local datacenter while
         /// the hosts are in more than one, which then uses the hosts of every datacenter, a policy whose local
-        /// datacenter matches no host, or whose local rack matches no host of its local datacenter.
+        /// datacenter matches no host, or whose local rack matches no host of its local datacenter. Without a host
+        /// distance evaluator, also every node local while the hosts are in more than one datacenter, and an
+        /// application's own policy that still has the Distance method the driver no longer calls.
         /// </summary>
         internal static IEnumerable<string> LocalDatacenterWarnings(
-            IEnumerable<Host> hosts, IEnumerable<ILoadBalancingPolicy> policies)
+            IEnumerable<Host> hosts,
+            IEnumerable<ILoadBalancingPolicy> policies,
+            bool hasHostDistanceEvaluator = false)
         {
             var hostList = hosts.ToList();
             var datacenters = hostList.Select(h => h.Datacenter).Where(dc => dc != null).Distinct().ToList();
@@ -359,6 +364,7 @@ namespace Cassandra
             var localRacks = new HashSet<PolicyLocation>();
             var withFailover = new HashSet<string>();
             var withoutFailover = new HashSet<string>();
+            var applicationPolicies = new List<Type>();
             foreach (var policy in policies)
             {
                 var location = PolicyLocation.Of(policy);
@@ -377,6 +383,12 @@ namespace Cassandra
                 {
                     withoutLocalDc = true;
                 }
+
+                var type = policy.GetType();
+                if (type.Assembly != typeof(ILoadBalancingPolicy).Assembly && !applicationPolicies.Contains(type))
+                {
+                    applicationPolicies.Add(type);
+                }
             }
 
             if (withoutLocalDc && datacenters.Count > 1)
@@ -384,6 +396,34 @@ namespace Cassandra
                 yield return "A DefaultLoadBalancingPolicy has no local datacenter, so it uses the nodes of every " +
                              $"datacenter: {available}. To only use the nodes of one, create the policy with a " +
                              "local datacenter, for instance with Policies.NewDefaultLoadBalancingPolicy().";
+            }
+
+            // The distances: without an evaluator, every node is local, so a session warms up a pool to every node,
+            // when pool warmup is on, and opens one to every node a request is routed to
+            if (!hasHostDistanceEvaluator)
+            {
+                var everyNodeLocalReported = false;
+                foreach (var type in applicationPolicies.Where(Cluster.HasDistanceMethod))
+                {
+                    everyNodeLocalReported = true;
+                    yield return $"The load balancing policy {type.Name} has a Distance(Host) method, which the " +
+                                 "driver no longer calls: without a host distance evaluator, every node is local. To " +
+                                 "keep the distances of the policy, pass them to " +
+                                 "Builder.WithHostDistanceEvaluator(host => policy.Distance(host)).";
+                }
+
+                if (datacenters.Count > 1 && !everyNodeLocalReported)
+                {
+                    // Without a policy whose local datacenter is a node's, the warning can't tell which one is local
+                    var localDc = localDcs.FirstOrDefault(datacenters.Contains) ?? "<local datacenter>";
+                    yield return "Without a host distance evaluator, every node is local, so with pool warmup, which " +
+                                 "is on by default, a session opens a full connection pool to each node of every " +
+                                 $"datacenter when it connects: {available}, and else to each node a request is " +
+                                 "routed to. To keep full pools " +
+                                 "in one datacenter, set an evaluator, for instance " +
+                                 $"Builder.WithHostDistanceEvaluator(host => host.Datacenter is null or \"{localDc}\" ? " +
+                                 "HostDistance.Local : HostDistance.Remote).";
+                }
             }
 
             foreach (var localDc in localDcs.Where(dc => !datacenters.Contains(dc)))
@@ -429,6 +469,21 @@ namespace Cassandra
                                  $"datacenter without a rack preference. Available racks: {availableRacks}.";
                 }
             }
+        }
+
+        /// <summary>
+        /// Whether <paramref name="type"/> has a public Distance(Host) method returning a
+        /// <see cref="HostDistance"/>, as the ILoadBalancingPolicy.Distance method that 4.0 removed.
+        /// </summary>
+        private static bool HasDistanceMethod(Type type)
+        {
+            // GetMethod would throw an AmbiguousMatchException for a policy that also has a generic Distance<T>(Host)
+            return type.GetMethods(BindingFlags.Public | BindingFlags.Instance).Any(
+                method => method.Name == "Distance"
+                          && !method.IsGenericMethodDefinition
+                          && method.ReturnType == typeof(HostDistance)
+                          && method.GetParameters() is { Length: 1 } parameters
+                          && parameters[0].ParameterType == typeof(Host));
         }
 
         private void InitializeHostDistances()
@@ -766,18 +821,7 @@ namespace Cassandra
         /// <inheritdoc />
         HostDistance IInternalCluster.RetrieveAndSetDistance(Host host)
         {
-            var distance = _loadBalancingPolicies[0].Distance(host);
-
-            for (var i = 1; i < _loadBalancingPolicies.Count; i++)
-            {
-                var lbp = _loadBalancingPolicies[i];
-                var lbpDistance = lbp.Distance(host);
-                if (lbpDistance < distance)
-                {
-                    distance = lbpDistance;
-                }
-            }
-
+            var distance = _hostDistances.Get(host);
             host.SetDistance(distance);
             return distance;
         }

@@ -60,10 +60,7 @@ namespace Cassandra.Tests
 
             var policy = TestHelper.RoundRobinPolicy();
 
-            // The zero-token host is still a valid coordinator...
-            Assert.AreEqual(HostDistance.Local, policy.Distance(zeroToken));
-
-            // ...and still appears in the query plan alongside the normal host.
+            // The zero-token host is still a valid coordinator: it appears in the query plan alongside the normal host
             var plan = policy.Plan(clusterMock.Object, null, new SimpleStatement()).Select(h => h.Host).ToList();
             CollectionAssert.Contains(plan, zeroToken);
             CollectionAssert.Contains(plan, normal);
@@ -79,8 +76,6 @@ namespace Cassandra.Tests
             clusterMock.Setup(c => c.AllHosts()).Returns(hosts);
 
             var policy = new DefaultLoadBalancingPolicy("dc1");
-
-            Assert.AreEqual(HostDistance.Local, policy.Distance(zeroToken));
 
             var plan = policy.Plan(clusterMock.Object, null, new SimpleStatement()).Select(h => h.Host).ToList();
             CollectionAssert.Contains(plan, zeroToken);

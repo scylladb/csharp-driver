@@ -17,8 +17,8 @@
 namespace Cassandra
 {
     /// <summary>
-    /// The distance to a Cassandra node as assigned by a <see cref="ILoadBalancingPolicy"/> relative to the
-    /// <see cref="ICluster"/> instance.
+    /// The distance to a Cassandra node: <see cref="Local"/>, unless the evaluator set with
+    /// <see cref="Builder.WithHostDistanceEvaluator"/> returns another distance for it.
     /// <para>
     /// The distance assigned to a host influences how many connections the driver maintains towards this host.
     /// </para>
