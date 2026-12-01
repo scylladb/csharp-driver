@@ -43,6 +43,13 @@ namespace Cassandra
 
         [ThreadStatic]
         private static List<Action> _deferredMetricsRetirements;
+
+        [ThreadStatic]
+        private static Queue<Action> _deferredMetricsRetirementDiagnostics;
+
+        [ThreadStatic]
+        private static bool _isDrainingMetricsRetirements;
+
         [ThreadStatic]
         private static Stack<Session> _activePoolLookups;
 
@@ -670,6 +677,14 @@ namespace Cassandra
             _deferredMetricsRetirements.Add(retirement);
         }
 
+        private static void DeferFailedMetricsRetirementDiagnostic(Host host, Exception cleanupFailure)
+        {
+            _deferredMetricsRetirementDiagnostics ??= new Queue<Action>();
+            _deferredMetricsRetirementDiagnostics.Enqueue(() =>
+                Logger.Error("Could not retire failed pool metrics for {0}; this host is blocked for the rest of this session: {1}",
+                    host.Address, cleanupFailure));
+        }
+
         private IHostConnectionPool GetOrCreateConnectionPool(Host host, HostDistance distance, bool allowDownHost)
         {
             var clientRoutesEnabled = Configuration.ClientRoutesRuntime != null;
@@ -723,8 +738,7 @@ namespace Cassandra
                             }
                             catch (Exception cleanupFailure) when (Utils.CanSuppressException(cleanupFailure, primaryFailure))
                             {
-                                Utils.LogSecondaryException(cleanupFailure, primaryFailure, Logger,
-                                    "while retiring node metrics after pool initialization failed");
+                                DeferFailedMetricsRetirementDiagnostic(host, cleanupFailure);
                             }
                         });
                     }
@@ -750,54 +764,139 @@ namespace Cassandra
 
         private void RunOrDeferMetricsRetirement(Action retirement)
         {
-            if (!IsPoolLifecycleLockHeld())
-            {
-                retirement();
-                return;
-            }
-
-            // Metrics/policy callbacks can remove a host or shut down a session beneath
-            // a recursive creation lock. Keep the terminal state, but run teardown after
-            // the outer lookup unwinds. The thread owns this queue across sessions.
+            // The drain owns inline teardown too: nested lookups must finish their
+            // cleanup before diagnostics can interrupt the outer provider callback.
+            // A held creation lock or active drain defers this work to its outer owner.
             DeferMetricsRetirement(retirement);
+            DrainDeferredMetricsRetirements(null);
         }
 
         private void DrainDeferredMetricsRetirements(Exception primaryFailure)
         {
-            if (_deferredMetricsRetirements == null || IsPoolLifecycleLockHeld())
+            if (_isDrainingMetricsRetirements || IsPoolLifecycleLockHeld())
             {
                 return;
             }
 
-            var pending = _deferredMetricsRetirements;
-            _deferredMetricsRetirements = null;
             Exception failure = null;
-            foreach (var retirement in pending)
+            Exception diagnosticFailure = null;
+            List<Exception> retirementFailures = null;
+            Queue<Action> diagnostics = null;
+            var reportedRetirementFailure = false;
+            _isDrainingMetricsRetirements = true;
+            try
             {
-                try
+                do
                 {
-                    retirement();
-                }
-                catch (Exception error)
-                {
-                    // Settle every queued barrier, retaining fatal failure priority.
-                    if (failure == null || !Utils.CanSuppressException(error, failure))
+                    reportedRetirementFailure = false;
+                    // Reentrant provider callbacks may queue more cleanup. The outer drain
+                    // owns it until every queued retirement has settled, across sessions.
+                    while (_deferredMetricsRetirements != null)
                     {
-                        failure = error;
+                        var pending = _deferredMetricsRetirements;
+                        _deferredMetricsRetirements = null;
+                        foreach (var retirement in pending)
+                        {
+                            try
+                            {
+                                retirement();
+                            }
+                            catch (Exception error)
+                            {
+                                retirementFailures ??= new List<Exception>();
+                                retirementFailures.Add(error);
+                                // Settle every queued barrier, retaining fatal failure priority.
+                                if (failure == null || !Utils.CanSuppressException(error, failure))
+                                {
+                                    failure = error;
+                                }
+                            }
+                        }
+                    }
+
+                    // Diagnostic sinks run after cleanup and outside pool locks. Reentrant
+                    // lookups cannot drain them early or promote their failures to cleanup.
+                    if (diagnostics == null || diagnostics.Count == 0)
+                    {
+                        diagnostics = _deferredMetricsRetirementDiagnostics;
+                        _deferredMetricsRetirementDiagnostics = null;
+                    }
+
+                    if (diagnostics != null && diagnostics.TryDequeue(out var diagnostic))
+                    {
+                        try
+                        {
+                            diagnostic();
+                        }
+                        catch (Exception error)
+                        {
+                            if (diagnosticFailure == null && Utils.IsFatalException(error))
+                            {
+                                diagnosticFailure = error;
+                            }
+                        }
+                    }
+
+                    if (retirementFailures != null && _deferredMetricsRetirements == null &&
+                        _deferredMetricsRetirementDiagnostics == null && (diagnostics == null || diagnostics.Count == 0))
+                    {
+                        var selectedFailure = Utils.IsFatalException(primaryFailure) ? primaryFailure
+                            : Utils.IsFatalException(failure) ? failure : diagnosticFailure ?? primaryFailure ?? failure;
+                        for (var i = 0; i < retirementFailures.Count; i++)
+                        {
+                            var secondaryFailure = retirementFailures[i];
+                            if (ReferenceEquals(secondaryFailure, selectedFailure))
+                            {
+                                continue;
+                            }
+
+                            // Remove before invoking listeners. Reentrant cleanup must finish
+                            // before another warning, and a fatal warning can change the result.
+                            retirementFailures.RemoveAt(i);
+                            reportedRetirementFailure = true;
+                            try
+                            {
+                                Utils.LogSecondaryException(secondaryFailure, selectedFailure, Logger,
+                                    "while draining metrics retirement");
+                            }
+                            catch (Exception error)
+                            {
+                                if (diagnosticFailure == null && Utils.IsFatalException(error))
+                                {
+                                    diagnosticFailure = error;
+                                }
+                            }
+
+                            break;
+                        }
                     }
                 }
+                while (_deferredMetricsRetirements != null || _deferredMetricsRetirementDiagnostics != null ||
+                    diagnostics?.Count > 0 || reportedRetirementFailure);
             }
-            if (failure != null)
+            finally
             {
-                if (primaryFailure != null && Utils.CanSuppressException(failure, primaryFailure))
-                {
-                    Utils.LogSecondaryException(failure, primaryFailure, Logger,
-                        "while draining metrics retirement after pool initialization failed");
-                }
-                else
-                {
-                    ExceptionDispatchInfo.Capture(failure).Throw();
-                }
+                _isDrainingMetricsRetirements = false;
+            }
+
+            if (Utils.IsFatalException(primaryFailure))
+            {
+                return;
+            }
+
+            if (Utils.IsFatalException(failure))
+            {
+                ExceptionDispatchInfo.Capture(failure).Throw();
+            }
+
+            if (diagnosticFailure != null)
+            {
+                ExceptionDispatchInfo.Capture(diagnosticFailure).Throw();
+            }
+
+            if (failure != null && primaryFailure == null)
+            {
+                ExceptionDispatchInfo.Capture(failure).Throw();
             }
         }
 
@@ -964,8 +1063,7 @@ namespace Cassandra
                     }
                     catch (Exception cleanupFailure) when (Utils.CanSuppressException(cleanupFailure, initializationFailure))
                     {
-                        Utils.LogSecondaryException(cleanupFailure, initializationFailure, Logger,
-                            "while detaching node metrics after pool initialization failed");
+                        DeferFailedMetricsRetirementDiagnostic(host, cleanupFailure);
                     }
                 }
                 throw;
@@ -1293,6 +1391,14 @@ namespace Cassandra
                         new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
                     retiredMetrics = _metricsManager.DetachNodeMetrics(host);
                 }
+            }
+
+            if (retirePoolOnly && !IsPoolLifecycleLockHeld())
+            {
+                // An in-progress metrics retirement already owns teardown. Explicit removal
+                // must still close its detached pool before that provider callback returns.
+                DisposeRemovedPool(entry);
+                return;
             }
 
             RunOrDeferMetricsRetirement(() =>
