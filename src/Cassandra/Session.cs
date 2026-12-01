@@ -273,89 +273,211 @@ namespace Cassandra
         /// <summary>
         /// Creates the required connections on all hosts in the local DC.
         /// Returns a Task that is marked as completed after all pools were warmed up.
-        /// If all host pool warmups fail with recoverable errors, it logs an error.
-        /// Fatal errors propagate to the caller.
+        /// Unless disposed, reports consumed failures from started host warmup tasks at Info,
+        /// excluding causes returned to the caller. Setup and fatal failures keep priority;
+        /// pending co-host diagnostics do not delay a synchronous fatal setup failure.
+        /// Logs an additional error when all started host warmups fail recoverably.
         /// </summary>
         private async Task Warmup()
         {
             var hosts = _cluster.AllHosts().Where(h => _cluster.RetrieveAndSetDistance(h) == HostDistance.Local).ToArray();
             var poolCreations = new Task<Task>[hosts.Length];
-            for (var i = 0; i < hosts.Length; i++)
-            {
-                try
-                {
-                    poolCreations[i] = WarmupHost(hosts[i]);
-                }
-                catch (Exception failure) when (!Utils.IsFatalException(failure))
-                {
-                    // Include ordinary synchronous setup in the fatal-priority aggregation.
-                    poolCreations[i] = Task.FromException<Task>(failure);
-                }
-            }
-
-            // Keep setup failures outside the recoverable asynchronous-warmup catch,
-            // including setup retried after the previous metrics bucket retires.
-            var allCreations = Task.WhenAll(poolCreations);
-            Task[] hostWarmups;
+            var reportingStarted = false;
             try
             {
-                hostWarmups = await allCreations.ConfigureAwait(false);
-            }
-            catch
-            {
-                var fatal = allCreations.Exception?.Flatten().InnerExceptions.FirstOrDefault(Utils.IsFatalException);
-                if (fatal != null)
+                for (var i = 0; i < hosts.Length; i++)
                 {
-                    ExceptionDispatchInfo.Capture(fatal).Throw();
+                    try
+                    {
+                        poolCreations[i] = WarmupHost(hosts[i]);
+                    }
+                    catch (Exception failure) when (!Utils.IsFatalException(failure))
+                    {
+                        // Include ordinary synchronous setup in the fatal-priority aggregation.
+                        poolCreations[i] = Task.FromException<Task>(failure);
+                    }
                 }
 
-                // Setup may fail after other hosts have started opening. Observe
-                // those warmups too, so their fatal failures keep priority.
-                var completedCreations = await Task.WhenAll(poolCreations
-                    .Where(creation => creation.Status == TaskStatus.RanToCompletion)).ConfigureAwait(false);
-                var startedWarmups = Task.WhenAll(completedCreations.Where(warmup => warmup != null));
+                // Keep setup failures outside the recoverable asynchronous-warmup catch,
+                // including setup retried after the previous metrics bucket retires.
+                var allCreations = Task.WhenAll(poolCreations);
+                Task[] hostWarmups;
                 try
                 {
-                    await startedWarmups.ConfigureAwait(false);
+                    hostWarmups = await allCreations.ConfigureAwait(false);
                 }
-                catch (Exception failure) when (!Utils.IsFatalException(failure))
+                catch
                 {
-                    fatal = startedWarmups.Exception?.Flatten().InnerExceptions.FirstOrDefault(Utils.IsFatalException);
+                    var fatal = allCreations.Exception?.Flatten().InnerExceptions.FirstOrDefault(Utils.IsFatalException);
                     if (fatal != null)
                     {
                         ExceptionDispatchInfo.Capture(fatal).Throw();
                     }
+
+                    // Setup may fail after other hosts have started opening. Observe
+                    // those warmups too, so their fatal failures keep priority.
+                    var completedCreations = await Task.WhenAll(poolCreations
+                        .Where(creation => creation.Status == TaskStatus.RanToCompletion)).ConfigureAwait(false);
+                    var startedWarmups = Task.WhenAll(completedCreations.Where(warmup => warmup != null));
+                    try
+                    {
+                        await startedWarmups.ConfigureAwait(false);
+                    }
+                    catch (Exception failure) when (!Utils.IsFatalException(failure))
+                    {
+                        fatal = startedWarmups.Exception?.Flatten().InnerExceptions.FirstOrDefault(Utils.IsFatalException);
+                        if (fatal != null)
+                        {
+                            ExceptionDispatchInfo.Capture(fatal).Throw();
+                        }
+                    }
+
+                    throw;
                 }
+
+                var tasks = hostWarmups.Where(task => task != null).ToArray();
+                var allWarmups = Task.WhenAll(tasks);
+                try
+                {
+                    await allWarmups.ConfigureAwait(false);
+                }
+                catch
+                {
+                    var fatal = allWarmups.Exception?.Flatten().InnerExceptions.FirstOrDefault(Utils.IsFatalException);
+                    if (fatal != null)
+                    {
+                        ExceptionDispatchInfo.Capture(fatal).Throw();
+                    }
+
+                    if (IsDisposed)
+                    {
+                        // Shutdown may close connections while initial warmup is still pending.
+                        return;
+                    }
+
+                    reportingStarted = true;
+                    await ReportConsumedWarmupFailures(hosts, poolCreations, null).ConfigureAwait(false);
+                    if (IsDisposed)
+                    {
+                        return;
+                    }
+
+                    if (tasks.Any(t => t.Status == TaskStatus.RanToCompletion))
+                    {
+                        // At least 1 of the warmup tasks completed
+                        return;
+                    }
+
+                    // Log and continue as the ControlConnection is connected
+                    Session.Logger.Error($"Connection pools for {tasks.Length} host(s) failed to be warmed up");
+                }
+            }
+            catch (Exception failure)
+            {
+                if (!reportingStarted)
+                {
+                    // Preserve the selected outcome before diagnostics can invoke user callbacks.
+                    // An immediate fatal setup must not start waiting for a co-host's open.
+                    var reporting = ReportConsumedWarmupFailures(hosts, poolCreations, failure);
+                    if (reporting.IsCompleted)
+                    {
+                        await reporting.ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        reporting.Forget();
+                    }
+                }
+
                 throw;
             }
-            var tasks = hostWarmups.Where(task => task != null).ToArray();
-            var allWarmups = Task.WhenAll(tasks);
-            try
+        }
+
+        private async Task ReportConsumedWarmupFailures(Host[] hosts, Task<Task>[] poolCreations, Exception returnedError)
+        {
+            Exception fatalDiagnosticFailure = null;
+            for (var i = 0; i < poolCreations.Length; i++)
             {
-                await allWarmups.ConfigureAwait(false);
-            }
-            catch
-            {
-                var fatal = allWarmups.Exception?.Flatten().InnerExceptions.FirstOrDefault(Utils.IsFatalException);
-                if (fatal != null)
+                var creation = poolCreations[i];
+                if (creation == null)
                 {
-                    ExceptionDispatchInfo.Capture(fatal).Throw();
+                    continue;
+                }
+
+                Task warmup;
+                try
+                {
+                    warmup = await creation.ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Setup failures are selected by Warmup, not failed initial opens.
+                    continue;
+                }
+
+                if (warmup == null)
+                {
+                    continue;
+                }
+
+                Exception failure;
+                try
+                {
+                    await warmup.ConfigureAwait(false);
+                    continue;
+                }
+                catch (Exception observed)
+                {
+                    // Canceled tasks have no Exception property; preserve their original cause.
+                    failure = warmup.Exception ?? observed;
                 }
 
                 if (IsDisposed)
                 {
-                    // Shutdown may close connections while initial warmup is still pending.
-                    return;
+                    break;
                 }
 
-                if (tasks.Any(t => t.Status == TaskStatus.RanToCompletion))
+                failure = ConsumedConnectionFailures.ExcludeReturnedCauses(failure, returnedError);
+                if (failure != null && fatalDiagnosticFailure != null)
                 {
-                    // At least 1 of the warmup tasks completed
-                    return;
+                    failure = ConsumedConnectionFailures.ExcludeReturnedCauses(failure, fatalDiagnosticFailure);
                 }
 
-                // Log and continue as the ControlConnection is connected
-                Session.Logger.Error($"Connection pools for {tasks.Length} host(s) failed to be warmed up");
+                if (failure == null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    Session.Logger.Info("Connection pool for host {0} failed to warm up: {1}", hosts[i].Address, failure);
+                }
+                catch (Exception diagnosticFailure) when (Utils.CanSuppressException(diagnosticFailure, fatalDiagnosticFailure ?? returnedError))
+                {
+                    // Keep ordinary diagnostics from changing the result, and retain an earlier fatal.
+                }
+                catch (Exception diagnosticFailure)
+                {
+                    // Keep the first fatal callback, but visit the remaining consumed causes
+                    // before propagating it. A later fatal callback cannot replace it.
+                    fatalDiagnosticFailure = diagnosticFailure;
+                    if (returnedError != null)
+                    {
+                        // Only a new fatal diagnostic can replace an ordinary selected setup error.
+                        Utils.LogSecondaryException(returnedError, diagnosticFailure, Session.Logger,
+                            "after a warmup diagnostic failed");
+                    }
+                }
+
+                if (IsDisposed)
+                {
+                    break;
+                }
+            }
+
+            if (fatalDiagnosticFailure != null)
+            {
+                ExceptionDispatchInfo.Capture(fatalDiagnosticFailure).Throw();
             }
         }
 

@@ -111,6 +111,218 @@ namespace Cassandra.Tests
             factory.VerifyNoOtherCalls();
         }
 
+        [NonParallelizable]
+        [Test, Combinatorial]
+        public async Task Should_LogInitialPoolFailuresConsumedByWarmup(
+            [Values(false, true)] bool allHostsFail,
+            [Values(false, true)] bool throwFromDiagnostic,
+            [Values(false, true)] bool cancelOpen,
+            [Values(false, true)] bool verbose)
+        {
+            var failedAddress = new IPEndPoint(IPAddress.Parse("127.0.0.11"), 9042);
+            var otherAddress = new IPEndPoint(IPAddress.Parse("127.0.0.12"), 9042);
+            var attempts = new ConcurrentDictionary<IPEndPoint, int>();
+            var connectionFactory = new FakeConnectionFactory(endPoint =>
+            {
+                var address = endPoint.GetHostIpEndPointWithFallback();
+                attempts.AddOrUpdate(address, 1, (_, count) => count + 1);
+                var connection = new Mock<IConnection>();
+                connection.SetupGet(value => value.EndPoint).Returns(endPoint);
+                if (address.Equals(failedAddress) || allHostsFail)
+                {
+                    Exception failure = cancelOpen
+                        ? new OperationCanceledException("initial warmup failure at " + address)
+                        : new InvalidOperationException("initial warmup failure at " + address);
+                    connection.Setup(value => value.Open()).ThrowsAsync(failure);
+                }
+                else
+                {
+                    connection.Setup(value => value.Open()).ReturnsAsync((Responses.Response)null);
+                }
+
+                return connection.Object;
+            });
+            var config = new TestConfigurationBuilder
+            {
+                ConnectionFactory = connectionFactory,
+                PoolingOptions = new PoolingOptions().SetCoreConnectionsPerHost(HostDistance.Local, 1),
+                Policies = new Cassandra.Policies(
+                    new RoundRobinPolicy(), new ConstantReconnectionPolicy(3600000), new DefaultRetryPolicy())
+            }.Build();
+            using var metadata = new Metadata(config);
+            foreach (var address in new[] { failedAddress, otherAddress })
+            {
+                AddHost(metadata, address, Guid.NewGuid());
+            }
+
+            var cluster = new Mock<IInternalCluster>();
+            cluster.SetupGet(value => value.Metadata).Returns(metadata);
+            cluster.Setup(value => value.AllHosts()).Returns(() => metadata.AllHosts());
+            cluster.Setup(value => value.RetrieveAndSetDistance(It.IsAny<Host>())).Returns(HostDistance.Local);
+            var previousLevel = Diagnostics.CassandraTraceSwitch.Level;
+            using var listener = new ConsumedWarmupTraceListener(throwFromDiagnostic);
+            Diagnostics.CassandraTraceSwitch.Level = verbose ? TraceLevel.Verbose : TraceLevel.Info;
+            Trace.Listeners.Add(listener);
+            try
+            {
+                using var session = new Session(cluster.Object, config, null, SerializerManager.Default, "initial-warmup-test");
+                await ((IInternalSession)session).Init().WaitToCompleteAsync(5000).ConfigureAwait(false);
+
+                foreach (var address in new[] { failedAddress, otherAddress })
+                {
+                    Assert.AreEqual(1, attempts[address], "A retry must not supply the initial diagnostic.");
+                    Assert.AreEqual(address.Equals(failedAddress) || allHostsFail ? 1 : 0,
+                        listener.Messages.Values.Count(message =>
+                            message.Contains("Connection pool for host " + address) &&
+                            message.Contains("initial warmup failure at " + address)));
+                }
+
+                Assert.IsFalse(listener.Messages.Values.Any(message =>
+                    message.Contains("#WARNING:") && message.Contains("Connection pool for host")));
+                Assert.AreEqual(allHostsFail, listener.Messages.Values.Any(message =>
+                    message.Contains("Connection pools for 2 host(s) failed to be warmed up")));
+            }
+            finally
+            {
+                Trace.Listeners.Remove(listener);
+                Diagnostics.CassandraTraceSwitch.Level = previousLevel;
+                config.Timer.Dispose();
+            }
+        }
+
+        [TestCase(false, "none")]
+        [TestCase(false, "ordinary")]
+        [TestCase(false, "fatal")]
+        [TestCase(true, "none")]
+        [NonParallelizable]
+        public async Task Should_DistinguishHostUpNotificationFailureFromWarmupFailure(bool fatalNotification, string diagnostic)
+        {
+            Exception notificationFailure = fatalNotification ? new OutOfMemoryException("Fatal Host.Up callback")
+                : new InvalidOperationException("Ordinary Host.Up callback");
+            Exception diagnosticFailure = diagnostic == "fatal" ? new OutOfMemoryException("Fatal Host.Up warning sink")
+                : new InvalidOperationException("Ordinary Host.Up warning sink");
+            var config = new TestConfigurationBuilder
+            {
+                ConnectionFactory = new FakeConnectionFactory(endPoint =>
+                {
+                    var connection = new Mock<IConnection>();
+                    connection.SetupGet(value => value.EndPoint).Returns(endPoint);
+                    connection.Setup(value => value.Open()).ReturnsAsync((Responses.Response)null);
+                    return connection.Object;
+                }),
+                PoolingOptions = new PoolingOptions().SetCoreConnectionsPerHost(HostDistance.Local, 1)
+            }.Build();
+            using var metadata = new Metadata(config);
+            var host = AddHost(metadata, new IPEndPoint(IPAddress.Loopback, 9042), Guid.NewGuid());
+            host.SetDown();
+            var callbackCalls = 0;
+            host.Up += _ =>
+            {
+                callbackCalls++;
+                throw notificationFailure;
+            };
+            var cluster = new Mock<IInternalCluster>();
+            cluster.SetupGet(value => value.Metadata).Returns(metadata);
+            cluster.Setup(value => value.AllHosts()).Returns(new[] { host });
+            cluster.Setup(value => value.RetrieveAndSetDistance(host)).Returns(HostDistance.Local);
+            var previousLevel = Diagnostics.CassandraTraceSwitch.Level;
+            using var listener = new ConsumedWarmupTraceListener(false, message =>
+            {
+                if (diagnostic != "none" && message.Contains("Host-up notification"))
+                {
+                    throw diagnosticFailure;
+                }
+            });
+            Diagnostics.CassandraTraceSwitch.Level = TraceLevel.Info;
+            Trace.Listeners.Add(listener);
+            try
+            {
+                using var session = new Session(cluster.Object, config, null, SerializerManager.Default, "warmup-host-up-failure");
+                var internalSession = (IInternalSession)session;
+                var initialization = internalSession.Init();
+                if (fatalNotification || diagnostic == "fatal")
+                {
+                    var observed = await Assert.ThrowsAsync<OutOfMemoryException>(() => initialization.WaitToCompleteAsync(5000));
+                    Assert.AreSame(fatalNotification ? notificationFailure : diagnosticFailure, observed);
+                }
+                else
+                {
+                    await initialization.WaitToCompleteAsync(5000).ConfigureAwait(false);
+                }
+
+                Assert.AreEqual(1, callbackCalls);
+                Assert.AreEqual(1, internalSession.GetPools().Single().Value.OpenConnections);
+                Assert.IsFalse(listener.Messages.Values.Any(message => message.Contains("failed to warm up") || message.Contains("failed to be warmed up")));
+                Assert.AreEqual(fatalNotification ? 0 : 1, listener.Messages.Values.Count(message => message.Contains("Host-up notification")));
+            }
+            finally
+            {
+                Trace.Listeners.Remove(listener);
+                Diagnostics.CassandraTraceSwitch.Level = previousLevel;
+                config.Timer.Dispose();
+            }
+        }
+
+        [TestCase(1)]
+        [TestCase(2)]
+        [NonParallelizable]
+        public async Task Should_StopWarmupDiagnosticsWhenFirstDiagnosticDisposesSession(int hostCount)
+        {
+            var connectionFactory = new FakeConnectionFactory(endPoint =>
+            {
+                var connection = new Mock<IConnection>();
+                connection.SetupGet(value => value.EndPoint).Returns(endPoint);
+                connection.Setup(value => value.Open())
+                    .ThrowsAsync(new InvalidOperationException("initial warmup failure"));
+                return connection.Object;
+            });
+            var config = new TestConfigurationBuilder
+            {
+                ConnectionFactory = connectionFactory,
+                PoolingOptions = new PoolingOptions().SetCoreConnectionsPerHost(HostDistance.Local, 1),
+                Policies = new Cassandra.Policies(
+                    new RoundRobinPolicy(), new ConstantReconnectionPolicy(3600000), new DefaultRetryPolicy())
+            }.Build();
+            using var metadata = new Metadata(config);
+            foreach (var address in new[] { "127.0.0.11", "127.0.0.12" }.Take(hostCount))
+            {
+                AddHost(metadata, new IPEndPoint(IPAddress.Parse(address), 9042), Guid.NewGuid());
+            }
+
+            var cluster = new Mock<IInternalCluster>();
+            cluster.SetupGet(value => value.Metadata).Returns(metadata);
+            cluster.Setup(value => value.AllHosts()).Returns(() => metadata.AllHosts());
+            cluster.Setup(value => value.RetrieveAndSetDistance(It.IsAny<Host>())).Returns(HostDistance.Local);
+            using var session = new Session(cluster.Object, config, null, SerializerManager.Default, "dispose-during-diagnostic");
+            var shutdownReturned = false;
+            using var listener = new ConsumedWarmupTraceListener(false, message =>
+            {
+                if (!shutdownReturned && message.Contains("failed to warm up:"))
+                {
+                    session.Dispose();
+                    shutdownReturned = true;
+                }
+            });
+            var previousLevel = Diagnostics.CassandraTraceSwitch.Level;
+            Diagnostics.CassandraTraceSwitch.Level = TraceLevel.Info;
+            Trace.Listeners.Add(listener);
+            try
+            {
+                await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+                    ((IInternalSession)session).Init().WaitToCompleteAsync(5000)).ConfigureAwait(false);
+
+                Assert.IsTrue(shutdownReturned);
+                Assert.AreEqual(1, listener.Messages.Values.Count(message => message.Contains("failed to warm up:")));
+                Assert.IsFalse(listener.Messages.Values.Any(message => message.Contains("failed to be warmed up")));
+            }
+            finally
+            {
+                Trace.Listeners.Remove(listener);
+                Diagnostics.CassandraTraceSwitch.Level = previousLevel;
+                config.Timer.Dispose();
+            }
+        }
+
         [TestCase(false, false)]
         [TestCase(false, true)]
         [TestCase(true, false)]
@@ -328,6 +540,312 @@ namespace Cassandra.Tests
                     await ((IInternalSession)session).Init().ConfigureAwait(false)).ConfigureAwait(false);
 
                 Assert.AreSame(failure, ex);
+            }
+        }
+
+        [NonParallelizable]
+        [Test, Combinatorial]
+        public async Task Should_ReportDistinctInitialWarmupFailureWhenAnotherHostTerminatesInitialization(
+            [Values(false, true)] bool setupFailure,
+            [Values(false, true)] bool cancelOpen,
+            [Values("none", "ordinary", "fatal", "dispose")] string diagnostic)
+        {
+            var primaryAddress = new IPEndPoint(IPAddress.Parse("127.0.0.11"), 9042);
+            var failedAddress = new IPEndPoint(IPAddress.Parse("127.0.0.12"), 9042);
+            Exception primary = setupFailure ? new InvalidOperationException("selected setup cause")
+                : new OutOfMemoryException("selected fatal warmup cause");
+            Exception diagnosticFailure = diagnostic == "fatal" ? new OutOfMemoryException("fatal diagnostic cause")
+                : new InvalidOperationException("ordinary diagnostic cause");
+            Exception consumed = cancelOpen ? new OperationCanceledException("distinct co-host open cause")
+                : new InvalidOperationException("distinct co-host open cause");
+            var attempts = 0;
+            var factory = new Mock<IHostConnectionPoolFactory>();
+            factory.Setup(value => value.Create(It.IsAny<Host>(), It.IsAny<Configuration>(),
+                    It.IsAny<ISerializerManager>(), It.IsAny<IObserverFactory>(), It.IsAny<TokenFactory>()))
+                .Returns((Host host, Configuration config, ISerializerManager serializers,
+                    IObserverFactory observers, TokenFactory tokens) =>
+                {
+                    if (host.Address.Equals(primaryAddress))
+                    {
+                        if (setupFailure)
+                        {
+                            throw primary;
+                        }
+
+                        return Mock.Of<IHostConnectionPool>(value => value.Warmup() == Task.FromException(primary));
+                    }
+
+                    return new HostConnectionPool(host, config, serializers, observers, tokens);
+                });
+            var config = new TestConfigurationBuilder
+            {
+                HostConnectionPoolFactory = factory.Object,
+                ConnectionFactory = new FakeConnectionFactory(endpoint =>
+                {
+                    attempts++;
+                    var connection = new Mock<IConnection>();
+                    connection.SetupGet(value => value.EndPoint).Returns(endpoint);
+                    connection.SetupGet(value => value.ShardID).Returns(-1);
+                    connection.Setup(value => value.Open()).ThrowsAsync(consumed);
+                    return connection.Object;
+                }),
+                PoolingOptions = new PoolingOptions().SetCoreConnectionsPerHost(HostDistance.Local, 1),
+                Policies = new Cassandra.Policies(new RoundRobinPolicy(),
+                    new ConstantReconnectionPolicy(3600000), new DefaultRetryPolicy())
+            }.Build();
+            using var metadata = new Metadata(config);
+            var hosts = new[] { AddHost(metadata, primaryAddress, Guid.NewGuid()), AddHost(metadata, failedAddress, Guid.NewGuid()) };
+            var cluster = new Mock<IInternalCluster>();
+            cluster.SetupGet(value => value.Metadata).Returns(metadata);
+            cluster.Setup(value => value.AllHosts()).Returns(hosts);
+            cluster.Setup(value => value.RetrieveAndSetDistance(It.IsAny<Host>())).Returns(HostDistance.Local);
+            using var session = new Session(cluster.Object, config, null, SerializerManager.Default, "terminated-warmup-diagnostics");
+            using var listener = new ConsumedWarmupTraceListener(false, message =>
+            {
+                if (!message.Contains("Connection pool for host " + failedAddress))
+                {
+                    return;
+                }
+
+                if (diagnostic == "dispose")
+                {
+                    session.Dispose();
+                }
+                else if (diagnostic != "none")
+                {
+                    throw diagnosticFailure;
+                }
+            });
+            var previousLevel = Diagnostics.CassandraTraceSwitch.Level;
+            Diagnostics.CassandraTraceSwitch.Level = TraceLevel.Info;
+            Trace.Listeners.Add(listener);
+            try
+            {
+                var observed = await Assert.CatchAsync<Exception>(() =>
+                    ((IInternalSession)session).Init().WaitToCompleteAsync(5000)).ConfigureAwait(false);
+                Assert.AreSame(setupFailure && diagnostic == "fatal" ? diagnosticFailure : primary, observed);
+                Assert.AreEqual(1, attempts, "A retry must not supply the initial diagnostic.");
+                Assert.AreEqual(1, listener.Messages.Values.Count(message =>
+                    message.Contains("Connection pool for host " + failedAddress) && message.Contains(consumed.Message)));
+                Assert.IsFalse(listener.Messages.Values.Any(message =>
+                    message.Contains("failed to warm up:") && message.Contains(primary.Message)));
+            }
+            finally
+            {
+                Trace.Listeners.Remove(listener);
+                Diagnostics.CassandraTraceSwitch.Level = previousLevel;
+                config.Timer.Dispose();
+            }
+        }
+
+        [NonParallelizable]
+        [Test, Combinatorial]
+        public async Task Should_ReportRemainingCoHostFailureAfterFirstFatalDiagnostic(
+            [Values(false, true)] bool setupFails,
+            [Values(false, true)] bool laterDiagnosticFails,
+            [Values(false, true)] bool disposeOnFirstDiagnostic,
+            [Values(false, true)] bool returnedRemainingCause)
+        {
+            var setup = new InvalidOperationException("selected ordinary setup cause");
+            var firstFailure = new InvalidOperationException("first consumed co-host cause");
+            var remainingFailure = new InvalidOperationException("remaining consumed co-host cause");
+            var firstFatal = new OutOfMemoryException("first fatal co-host diagnostic",
+                returnedRemainingCause ? remainingFailure : null);
+            var laterFatal = new BadImageFormatException("later fatal co-host diagnostic");
+            var firstPool = Mock.Of<IHostConnectionPool>(value => value.Warmup() == Task.FromException(firstFailure));
+            var remainingPool = Mock.Of<IHostConnectionPool>(value => value.Warmup() == Task.FromException(remainingFailure));
+            var setupPool = Mock.Of<IHostConnectionPool>(value => value.Warmup() == Task.CompletedTask);
+            var setupAddress = new IPEndPoint(IPAddress.Parse("127.0.0.11"), 9042);
+            var factory = new Mock<IHostConnectionPoolFactory>();
+            factory.Setup(value => value.Create(It.IsAny<Host>(), It.IsAny<Configuration>(),
+                    It.IsAny<ISerializerManager>(), It.IsAny<IObserverFactory>(), It.IsAny<TokenFactory>()))
+                .Returns((Host host, Configuration _, ISerializerManager __, IObserverFactory ___, TokenFactory ____) =>
+                {
+                    if (host.Address.Equals(setupAddress))
+                    {
+                        if (setupFails)
+                        {
+                            throw setup;
+                        }
+
+                        return setupPool;
+                    }
+
+                    return host.Address.Address.Equals(IPAddress.Parse("127.0.0.12")) ? firstPool : remainingPool;
+                });
+            var config = new TestConfigurationBuilder { HostConnectionPoolFactory = factory.Object }.Build();
+            using var metadata = new Metadata(config);
+            var hosts = new[]
+            {
+                AddHost(metadata, setupAddress, Guid.NewGuid()),
+                AddHost(metadata, new IPEndPoint(IPAddress.Parse("127.0.0.12"), 9042), Guid.NewGuid()),
+                AddHost(metadata, new IPEndPoint(IPAddress.Parse("127.0.0.13"), 9042), Guid.NewGuid())
+            };
+            var cluster = new Mock<IInternalCluster>();
+            cluster.SetupGet(value => value.Metadata).Returns(metadata);
+            cluster.Setup(value => value.AllHosts()).Returns(hosts);
+            cluster.Setup(value => value.RetrieveAndSetDistance(It.IsAny<Host>())).Returns(HostDistance.Local);
+            using var session = new Session(cluster.Object, config, null, SerializerManager.Default, "remaining-cohost-diagnostics");
+            using var listener = new ConsumedWarmupTraceListener(false, message =>
+            {
+                if (!message.Contains("failed to warm up:"))
+                {
+                    return;
+                }
+
+                if (message.Contains(firstFailure.Message))
+                {
+                    if (disposeOnFirstDiagnostic)
+                    {
+                        session.Dispose();
+                    }
+
+                    throw firstFatal;
+                }
+
+                if (message.Contains(remainingFailure.Message) && laterDiagnosticFails)
+                {
+                    throw laterFatal;
+                }
+            });
+            var previousLevel = Diagnostics.CassandraTraceSwitch.Level;
+            Diagnostics.CassandraTraceSwitch.Level = TraceLevel.Info;
+            Trace.Listeners.Add(listener);
+            try
+            {
+                var observed = await Assert.ThrowsAsync<OutOfMemoryException>(() =>
+                    ((IInternalSession)session).Init().WaitToCompleteAsync(5000)).ConfigureAwait(false);
+                Assert.AreSame(firstFatal, observed);
+                Assert.AreEqual(1, listener.Messages.Values.Count(message =>
+                    message.Contains("failed to warm up:") && message.Contains(firstFailure.Message)));
+                Assert.AreEqual(disposeOnFirstDiagnostic || returnedRemainingCause ? 0 : 1, listener.Messages.Values.Count(message =>
+                    message.Contains("failed to warm up:") && message.Contains(remainingFailure.Message)));
+            }
+            finally
+            {
+                Trace.Listeners.Remove(listener);
+                Diagnostics.CassandraTraceSwitch.Level = previousLevel;
+                config.Timer.Dispose();
+            }
+        }
+
+        [NonParallelizable]
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task Should_ExcludeReturnedCauseFromOtherHostWarmupDiagnostic(bool fatalWrapper)
+        {
+            var sharedCause = new InvalidOperationException("returned and shared warmup cause");
+            Exception returned = fatalWrapper
+                ? new OutOfMemoryException("returned fatal wrapper", sharedCause)
+                : sharedCause;
+            var firstAddress = new IPEndPoint(IPAddress.Parse("127.0.0.11"), 9042);
+            var secondAddress = new IPEndPoint(IPAddress.Parse("127.0.0.12"), 9042);
+            var otherPool = new Mock<IHostConnectionPool>();
+            otherPool.Setup(value => value.Warmup()).Returns(Task.FromException(sharedCause));
+            var factory = new Mock<IHostConnectionPoolFactory>();
+            factory.Setup(value => value.Create(It.IsAny<Host>(), It.IsAny<Configuration>(),
+                    It.IsAny<ISerializerManager>(), It.IsAny<IObserverFactory>(), It.IsAny<TokenFactory>()))
+                .Returns((Host host, Configuration _, ISerializerManager __,
+                    IObserverFactory ___, TokenFactory ____) =>
+                {
+                    if (host.Address.Equals(firstAddress))
+                    {
+                        throw returned;
+                    }
+
+                    return otherPool.Object;
+                });
+            var config = new TestConfigurationBuilder { HostConnectionPoolFactory = factory.Object }.Build();
+            using var metadata = new Metadata(config);
+            // Start the other host first: a synchronous fatal setup must still report only unreturned causes.
+            var hosts = new[]
+            {
+                AddHost(metadata, secondAddress, Guid.NewGuid()),
+                AddHost(metadata, firstAddress, Guid.NewGuid())
+            };
+            var cluster = new Mock<IInternalCluster>();
+            cluster.SetupGet(value => value.Metadata).Returns(metadata);
+            cluster.Setup(value => value.AllHosts()).Returns(hosts);
+            cluster.Setup(value => value.RetrieveAndSetDistance(It.IsAny<Host>())).Returns(HostDistance.Local);
+            using var session = new Session(cluster.Object, config, null, SerializerManager.Default, "returned-warmup-cause");
+            using var listener = new ConsumedWarmupTraceListener(false);
+            var previousLevel = Diagnostics.CassandraTraceSwitch.Level;
+            Diagnostics.CassandraTraceSwitch.Level = TraceLevel.Info;
+            Trace.Listeners.Add(listener);
+            try
+            {
+                var observed = await Assert.CatchAsync<Exception>(() =>
+                    ((IInternalSession)session).Init().WaitToCompleteAsync(5000)).ConfigureAwait(false);
+                Assert.AreSame(returned, observed);
+                Assert.IsFalse(listener.Messages.Values.Any(message =>
+                    message.Contains("failed to warm up:") && message.Contains(sharedCause.Message)));
+            }
+            finally
+            {
+                Trace.Listeners.Remove(listener);
+                Diagnostics.CassandraTraceSwitch.Level = previousLevel;
+                config.Timer.Dispose();
+            }
+        }
+
+        [NonParallelizable]
+        [Test]
+        public async Task Should_ReportPendingCoHostFailureWithoutDelayingSynchronousFatalSetup()
+        {
+            var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ordinary = new InvalidOperationException("pending co-host open cause");
+            var fatal = new OutOfMemoryException("synchronous fatal setup cause");
+            var firstPool = new Mock<IHostConnectionPool>();
+            firstPool.Setup(value => value.Warmup()).Returns(pending.Task);
+            var factory = new Mock<IHostConnectionPoolFactory>();
+            factory.SetupSequence(value => value.Create(It.IsAny<Host>(), It.IsAny<Configuration>(),
+                    It.IsAny<ISerializerManager>(), It.IsAny<IObserverFactory>(), It.IsAny<TokenFactory>()))
+                .Returns(firstPool.Object).Throws(fatal);
+            var config = new TestConfigurationBuilder { HostConnectionPoolFactory = factory.Object }.Build();
+            using var metadata = new Metadata(config);
+            var hosts = new[]
+            {
+                AddHost(metadata, new IPEndPoint(IPAddress.Parse("127.0.0.11"), 9042), Guid.NewGuid()),
+                AddHost(metadata, new IPEndPoint(IPAddress.Parse("127.0.0.12"), 9042), Guid.NewGuid())
+            };
+            var cluster = new Mock<IInternalCluster>();
+            cluster.SetupGet(value => value.Metadata).Returns(metadata);
+            cluster.Setup(value => value.AllHosts()).Returns(hosts);
+            cluster.Setup(value => value.RetrieveAndSetDistance(It.IsAny<Host>())).Returns(HostDistance.Local);
+            using var session = new Session(cluster.Object, config, null, SerializerManager.Default, "pending-warmup-diagnostics");
+            using var listener = new ConsumedWarmupTraceListener(false, message =>
+            {
+                if (message.Contains("Connection pool for host " + hosts[0].Address) && message.Contains(ordinary.Message))
+                {
+                    reported.TrySetResult();
+                }
+            });
+            var previousLevel = Diagnostics.CassandraTraceSwitch.Level;
+            Diagnostics.CassandraTraceSwitch.Level = TraceLevel.Info;
+            Trace.Listeners.Add(listener);
+            try
+            {
+                var initialization = ((IInternalSession)session).Init();
+                Assert.IsTrue(initialization.IsCompleted, "Fatal setup must not await the pending co-host open.");
+                Assert.AreSame(fatal, await Assert.ThrowsAsync<OutOfMemoryException>(() => initialization).ConfigureAwait(false));
+                pending.SetException(ordinary);
+                await reported.Task.WaitToCompleteAsync(5000).ConfigureAwait(false);
+                Assert.AreEqual(1, listener.Messages.Values.Count(message => message.Contains(ordinary.Message)));
+            }
+            finally
+            {
+                try
+                {
+                    pending.TrySetException(ordinary);
+                    await reported.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Trace.Listeners.Remove(listener);
+                    Diagnostics.CassandraTraceSwitch.Level = previousLevel;
+                    config.Timer.Dispose();
+                }
             }
         }
 
@@ -1969,6 +2487,7 @@ namespace Cassandra.Tests
 
         [TestCase(false)]
         [TestCase(true)]
+        [NonParallelizable]
         public async Task Should_PreserveDeferredFatalSetupWhenLaterHostWarmupFailsSynchronously(bool fatalWarmup)
         {
             using var retirementStarted = new ManualResetEventSlim();
@@ -1988,9 +2507,23 @@ namespace Cassandra.Tests
             cluster.SetupGet(value => value.Metadata).Returns(metadata);
             cluster.Setup(value => value.RetrieveAndSetDistance(It.IsAny<Host>())).Returns(HostDistance.Local);
             Task removal = null;
+            Session diagnosticSession = null;
+            var diagnosticCalls = 0;
+            var previousLevel = Diagnostics.CassandraTraceSwitch.Level;
+            using var listener = new ConsumedWarmupTraceListener(false, message =>
+            {
+                if (message.Contains("failed to warm up:"))
+                {
+                    diagnosticCalls++;
+                    diagnosticSession.Dispose();
+                }
+            });
+            Diagnostics.CassandraTraceSwitch.Level = TraceLevel.Info;
+            Trace.Listeners.Add(listener);
             try
             {
                 using var session = new Session(cluster.Object, config, null, SerializerManager.Default, "mixed-deferred-setup");
+                diagnosticSession = session;
                 var internalSession = (IInternalSession)session;
                 internalSession.GetOrCreateConnectionPool(oldHost, HostDistance.Local);
                 metadata.RemoveHost(oldHost.Address);
@@ -2043,16 +2576,25 @@ namespace Cassandra.Tests
                     initialization.WaitToCompleteAsync(5000)).ConfigureAwait(false);
                 Assert.AreSame(fatalFailure, observed);
                 secondPool.Verify(value => value.Warmup(), Times.Once);
+                Assert.AreEqual(0, diagnosticCalls, "Fatal setup must propagate before a warmup diagnostic can dispose the session.");
             }
             finally
             {
                 finishRetirement.Set();
                 provider.Setup(value => value.ShutdownMetricsBucket(It.IsAny<string>()));
-                if (removal != null)
+                try
                 {
-                    await removal.WaitToCompleteAsync(5000).ConfigureAwait(false);
+                    if (removal != null)
+                    {
+                        await removal.WaitToCompleteAsync(5000).ConfigureAwait(false);
+                    }
                 }
-                config.Timer.Dispose();
+                finally
+                {
+                    Trace.Listeners.Remove(listener);
+                    Diagnostics.CassandraTraceSwitch.Level = previousLevel;
+                    config.Timer.Dispose();
+                }
             }
         }
 
@@ -3245,6 +3787,10 @@ namespace Cassandra.Tests
             cluster.Setup(value => value.RetrieveAndSetDistance(It.IsAny<Host>())).Returns(() => distance);
             Task removal = null;
             Task initialization = null;
+            var previousLevel = Diagnostics.CassandraTraceSwitch.Level;
+            using var listener = new LoggingTests.TestTraceListener();
+            Diagnostics.CassandraTraceSwitch.Level = TraceLevel.Verbose;
+            Trace.Listeners.Add(listener);
             try
             {
                 using var session = new Session(cluster.Object, config, null, SerializerManager.Default, "retiring-warmup-test");
@@ -3332,11 +3878,14 @@ namespace Cassandra.Tests
                     var failure = Assert.Throws<HostConnectionPoolNotEligibleException>(() =>
                         internalSession.GetOrCreateConnectionPool(replacementHost, HostDistance.Local));
                     StringAssert.Contains("metrics could not be retired", failure.Message);
+                    Assert.IsTrue(listener.Messages.Values.Any(message => message.Contains("metrics could not be retired")));
                 }
             }
             finally
             {
                 finishRetirement.Set();
+                Trace.Listeners.Remove(listener);
+                Diagnostics.CassandraTraceSwitch.Level = previousLevel;
                 config.Timer.Dispose();
             }
         }
@@ -4406,5 +4955,26 @@ namespace Cassandra.Tests
             return metadata.AddOrUpdateHost(id, address, null, CreateHostInfo(id));
         }
 
+        private sealed class ConsumedWarmupTraceListener : LoggingTests.TestTraceListener
+        {
+            private readonly bool _throwFromDiagnostic;
+            private readonly Action<string> _onMessage;
+
+            public ConsumedWarmupTraceListener(bool throwFromDiagnostic, Action<string> onMessage = null)
+            {
+                _throwFromDiagnostic = throwFromDiagnostic;
+                _onMessage = onMessage;
+            }
+
+            public override void WriteLine(string message)
+            {
+                base.WriteLine(message);
+                _onMessage?.Invoke(message);
+                if (_throwFromDiagnostic && message.Contains("initial warmup failure at "))
+                {
+                    throw new InvalidOperationException("warmup diagnostic sink failed");
+                }
+            }
+        }
     }
 }
