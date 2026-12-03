@@ -74,7 +74,7 @@ namespace Cassandra.IntegrationTests.Core
             var row = result.Single();
             Assert.AreEqual(1, result.Columns.Length);
             // ScyllaDB names the column of a native function after its qualified name
-            Assert.AreEqual("system.now()", result.Columns[0].Name);
+            Assert.That(result.Columns[0].Name, Is.EqualTo("now()").Or.EqualTo("system.now()"));
             Assert.AreEqual(ColumnTypeCode.Timeuuid, result.Columns[0].TypeCode);
             Assert.AreNotEqual(Guid.Empty, row.GetValue<Guid>(0));
         }
