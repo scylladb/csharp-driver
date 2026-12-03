@@ -56,7 +56,7 @@ namespace Cassandra.IntegrationTests.ExecutionProfiles
                        .WithQueryOptions(new QueryOptions().SetConsistencyLevel(ConsistencyLevel.One))
                        .WithExecutionProfiles(opts => opts
                           .WithProfile("write", profile => profile
-                            .WithLoadBalancingPolicy(new RoundRobinPolicy())
+                            .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }))
                             .WithConsistencyLevel(ConsistencyLevel.All))
                           .WithDerivedProfile("read", "write", derivedProfile => derivedProfile
                             .WithConsistencyLevel(ConsistencyLevel.Two)))
@@ -85,7 +85,7 @@ namespace Cassandra.IntegrationTests.ExecutionProfiles
                        .WithQueryOptions(new QueryOptions().SetConsistencyLevel(ConsistencyLevel.One))
                        .WithExecutionProfiles(opts => opts
                            .WithProfile("write", profile => profile
-                                .WithLoadBalancingPolicy(new RoundRobinPolicy())
+                                .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }))
                                 .WithConsistencyLevel(ConsistencyLevel.All))
                            .WithDerivedProfile("read", "write", derivedProfile => derivedProfile
                                 .WithConsistencyLevel(ConsistencyLevel.Two)))
@@ -118,7 +118,7 @@ namespace Cassandra.IntegrationTests.ExecutionProfiles
                        .WithQueryOptions(new QueryOptions().SetConsistencyLevel(ConsistencyLevel.One))
                        .WithExecutionProfiles(opts => opts
                           .WithProfile("write", profile => profile
-                                .WithLoadBalancingPolicy(new RoundRobinPolicy())
+                                .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }))
                                 .WithConsistencyLevel(ConsistencyLevel.All))
                           .WithDerivedProfile("read", "write", derivedProfile => derivedProfile
                                 .WithConsistencyLevel(ConsistencyLevel.Two)))
@@ -158,7 +158,7 @@ namespace Cassandra.IntegrationTests.ExecutionProfiles
                        .WithQueryOptions(new QueryOptions().SetConsistencyLevel(ConsistencyLevel.One))
                        .WithExecutionProfiles(opts => opts
                           .WithProfile("write", profile => profile
-                                .WithLoadBalancingPolicy(new RoundRobinPolicy())
+                                .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }))
                                 .WithConsistencyLevel(ConsistencyLevel.All))
                           .WithDerivedProfile("read", "write", derivedProfile => derivedProfile
                                 .WithConsistencyLevel(ConsistencyLevel.Two))

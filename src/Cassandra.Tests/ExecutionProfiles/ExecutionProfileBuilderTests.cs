@@ -26,7 +26,7 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_GetAllSettingsFromBaseProfile_When_DerivedProfileHasNoSettings()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
             var baseProfileBuilder = new ExecutionProfileBuilder();
@@ -53,11 +53,11 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_GetNoSettingFromBaseProfile_When_DerivedProfileHasAllSettings()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
             var sepProfile = new ConstantSpeculativeExecutionPolicy(200, 50);
-            var lbpProfile = new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1"));
+            var lbpProfile = new DefaultLoadBalancingPolicy("dc1");
             var rpProfile = new LoggingRetryPolicy(new IdempotenceAwareRetryPolicy(new DefaultRetryPolicy()));
             var baseProfileBuilder = new ExecutionProfileBuilder();
             baseProfileBuilder

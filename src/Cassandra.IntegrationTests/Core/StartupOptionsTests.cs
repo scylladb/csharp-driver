@@ -81,7 +81,7 @@ namespace Cassandra.IntegrationTests.Core
         {
             _simulacronCluster = await SimulacronCluster.CreateNewAsync(1).ConfigureAwait(false);
             _cluster = BuildClusterBuilder()
-                       .WithLoadBalancingPolicy(new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1")))
+                       .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy("dc1"))
                        .WithReconnectionPolicy(new ConstantReconnectionPolicy(500))
                        .WithRetryPolicy(FallthroughRetryPolicy.Instance)
                        .WithSpeculativeExecutionPolicy(new ConstantSpeculativeExecutionPolicy(100, 2))

@@ -50,7 +50,7 @@ namespace Cassandra.Tests
         }
 
         [Test]
-        public void RoundRobinPolicy_Should_KeepZeroTokenHostRoutable()
+        public void PolicyWithoutLocalDatacenter_Should_KeepZeroTokenHostRoutable()
         {
             var normal = NormalHost("0.0.0.1", "dc1", "1");
             var zeroToken = ZeroTokenHost("0.0.0.2", "dc1");
@@ -58,19 +58,16 @@ namespace Cassandra.Tests
             var clusterMock = new Mock<ICluster>();
             clusterMock.Setup(c => c.AllHosts()).Returns(hosts);
 
-            var policy = new RoundRobinPolicy();
+            var policy = TestHelper.RoundRobinPolicy();
 
-            // The zero-token host is still a valid coordinator...
-            Assert.AreEqual(HostDistance.Local, policy.Distance(zeroToken));
-
-            // ...and still appears in the query plan alongside the normal host.
+            // The zero-token host is still a valid coordinator: it appears in the query plan alongside the normal host
             var plan = policy.Plan(clusterMock.Object, null, new SimpleStatement()).Select(h => h.Host).ToList();
             CollectionAssert.Contains(plan, zeroToken);
             CollectionAssert.Contains(plan, normal);
         }
 
         [Test]
-        public void DCAwareRoundRobinPolicy_Should_KeepLocalZeroTokenHostRoutable()
+        public void PolicyWithLocalDatacenter_Should_KeepLocalZeroTokenHostRoutable()
         {
             var normal = NormalHost("0.0.0.1", "dc1", "1");
             var zeroToken = ZeroTokenHost("0.0.0.2", "dc1");
@@ -78,9 +75,7 @@ namespace Cassandra.Tests
             var clusterMock = new Mock<ICluster>();
             clusterMock.Setup(c => c.AllHosts()).Returns(hosts);
 
-            var policy = new DCAwareRoundRobinPolicy("dc1");
-
-            Assert.AreEqual(HostDistance.Local, policy.Distance(zeroToken));
+            var policy = new DefaultLoadBalancingPolicy("dc1");
 
             var plan = policy.Plan(clusterMock.Object, null, new SimpleStatement()).Select(h => h.Host).ToList();
             CollectionAssert.Contains(plan, zeroToken);

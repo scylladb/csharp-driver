@@ -192,9 +192,9 @@ explicit `SslProtocols` value continue to use that configured value.
 
 ### Host distance changes
 
-Connection pools now recover when a load balancing policy temporarily ignores a
-host and later treats it as local or remote again, including when the pool was
-empty or still draining its old connections.
+Connection pools now recover when a host's distance is temporarily ignored, and
+later local or remote again, including when the pool was empty or still draining
+its old connections.
 
 ### Table-aware replica resolution
 
@@ -239,10 +239,10 @@ do not reflect where a tablet keyspace stores its data. The
 `GetReplicas(byte[] partitionKey)` overloads are unchanged: without a keyspace,
 they return the primary replica from the token map.
 
-`TokenAwarePolicy` still routes using the token map when no tablet of the table
-is cached, and the server's response lets the driver learn the tablet for later
-queries. When other tablets of the table are cached but not the one owning the
-partition key, `TokenAwarePolicy` uses its child policy's query plan.
+The token-aware `DefaultLoadBalancingPolicy` still routes using the token map when no
+tablet of the table is cached, and the server's response lets the driver learn the
+tablet for later queries. When other tablets of the table are cached but not the one
+owning the partition key, it builds the plan of a request without a routing key.
 
 ### Column types with custom type serializers
 
@@ -359,8 +359,9 @@ The `DCAwareRoundRobinPolicy(string localDc, int usedHostsPerRemoteDc)` construc
 the `UsedHostsPerRemoteDc` property are removed, as announced when they were deprecated
 in 3.9 (see the 3.9 section below). Query plans of `DCAwareRoundRobinPolicy` never
 contain nodes of the other datacenters, only those of the local datacenter and the nodes
-whose datacenter is unknown; use `new DCAwareRoundRobinPolicy(localDc)`. Datacenter
-failover is a decision for the application or its operations, not for the driver.
+whose datacenter is unknown. `DCAwareRoundRobinPolicy` itself is removed: see
+"`TokenAwarePolicy`, `DCAwareRoundRobinPolicy` and `RoundRobinPolicy` are removed"
+below, and `DefaultLoadBalancingPolicyOptions.DatacenterFailover` for failover.
 
 #### `RowSet.Dispose` and the legacy `Row` members
 
@@ -701,8 +702,8 @@ two methods, and `IExtendedLoadBalancingPolicy` is removed:
   node and speculative executions, or when `Pick` returns `null`. The driver calls it at
   most once per request, only when the plan goes past the pick, and skips the node of
   `Pick` if it comes again. It should return every target the request can use,
-  including the one of `Pick`: a wrapping policy such as `TokenAwarePolicy` can pick a
-  replica instead and take the other nodes from the fallback only.
+  including the one of `Pick`: a policy that wraps another one can pick a replica
+  instead and take the other nodes from the fallback only.
 
 To migrate a policy, rename `NewQueryPlan` to `Fallback` and implement `Pick` to choose
 the first target without building the rest of the plan. A policy that rotates through
@@ -763,14 +764,11 @@ child policy of the default load balancing policy, used it to infer the local da
 from the node the driver first connected to when none was given, and to check that a
 given datacenter exists.
 
-`DCAwareRoundRobinPolicy` now requires its local datacenter: the parameterless
-constructor is removed, and a null or empty name throws an `ArgumentException`. To use
-the nodes of every datacenter, use `RoundRobinPolicy`.
+`DCAwareRoundRobinPolicy` and `RoundRobinPolicy` are removed, as described below.
 
 The default load balancing policy without a local datacenter now treats every node as
-local, as ScyllaDB's Rust driver does: it wraps a `TokenAwarePolicy` whose child policy
-is a `RoundRobinPolicy` instead of a `DCAwareRoundRobinPolicy`, so its query plans
-contain the nodes of every datacenter, and the driver opens a local connection pool to
+local, as ScyllaDB's Rust driver does, so its query plans contain the nodes of every
+datacenter, and the driver opens a local connection pool to
 each of them. This applies to `Policies.DefaultLoadBalancingPolicy`, to the policy the
 driver uses when none is configured, and to `new DefaultLoadBalancingPolicy(localDc)`
 and `Policies.NewDefaultLoadBalancingPolicy(localDc)` with a null or empty `localDc`. An
@@ -787,32 +785,24 @@ transactions don't serialize across datacenters. Set the local datacenter to kee
 requests in one datacenter:
 
 ```csharp
-// With the default load balancing policy
-Cluster.Builder()
-       .AddContactPoint("127.0.0.1")
-       .WithLocalDatacenter("datacenter1")
-       .Build();
-
-// With a configured policy
 Cluster.Builder()
        .AddContactPoint("127.0.0.1")
        .WithLoadBalancingPolicy(Policies.NewDefaultLoadBalancingPolicy("datacenter1"))
        .Build();
 ```
 
-`Builder.WithLocalDatacenter()` only applies to the default load balancing policy, which
-the driver uses when no policy is configured with `WithLoadBalancingPolicy()` or in the
-default execution profile. When a policy is configured, the driver logs a warning and
-ignores the local datacenter.
+The local datacenter is set on the load balancing policy only, so that it's set in one
+place.
 
 A local datacenter that matches no node no longer throws an `ArgumentException` when the
 cluster connects: the driver logs a warning, and requests using the policy fail with a
 `NoHostAvailableException`, unless some nodes have no known datacenter, which the policy
-treats as local. When it's the policy of the default execution profile, connecting with
-a keyspace, as in `cluster.Connect("ks")`, fails too, with the same exception: the
-session borrows a connection when it connects, to fail fast. The warnings only look into
-the driver's own wrapper policies, so a policy of your own that wraps another one gets
-none.
+treats as local, or the policy has `DatacenterFailover`, described below, which sends
+them to the other datacenters. When it's the policy of the default execution profile,
+connecting with a keyspace, as in `cluster.Connect("ks")`, fails too, with the same
+exception, unless the policy fails over: the session borrows a connection when it
+connects, to fail fast. This warning only looks at the driver's own policy, so a policy
+of your own, even one that wraps a `DefaultLoadBalancingPolicy`, gets none.
 
 The driver configuration report no longer reports an inferred datacenter: without a
 local datacenter, it reports no datacenter preference.
@@ -822,6 +812,137 @@ or keep it as a method of their own. A policy that read the nodes from the clust
 was initialized with reads them from the `MetadataSnapshot` that `Pick()` and
 `Fallback()` receive instead. A policy that wraps another one no longer passes the call
 on.
+
+### `DefaultLoadBalancingPolicy` options
+
+`DefaultLoadBalancingPolicy` takes a `DefaultLoadBalancingPolicyOptions`. It used to
+wrap a `TokenAwarePolicy` with a `DCAwareRoundRobinPolicy` or a `RoundRobinPolicy`, and
+now builds its query plans itself. With the default options, its plans are the same as
+those of that chain with the same local datacenter; without one, they contain every
+datacenter, as described above.
+
+```csharp
+var policy = new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions
+{
+    LocalDatacenter = "dc1",
+    LocalRack = "rack1",
+    DatacenterFailover = true
+});
+```
+
+- `LocalDatacenter`: as the constructor that takes a local datacenter, which stays. A
+  call that passes a literal `null` to it, `new DefaultLoadBalancingPolicy(null)`, no
+  longer compiles, since `null` also converts to the options: use
+  `Policies.DefaultLoadBalancingPolicy`, or pass `(string)null`.
+- `LocalRack`, new: the plans use the replicas and nodes of the local rack before the
+  other ones of the local datacenter, except for lightweight transactions, which keep
+  the order of the replica set to limit Paxos contention. It requires a local
+  datacenter.
+- `DatacenterFailover`, new and off by default: the plans contain the nodes of the other
+  datacenters, their replicas after the local replicas and their other nodes after the
+  local ones, whatever the consistency level. A local consistency level, such as
+  `LocalQuorum`, then applies to the datacenter of the node that coordinates the
+  request, which can be another one.
+- `TokenAware` and `ShuffleReplicas`, on by default, as the policy always behaved: they
+  can now be turned off. Without shuffling, the replicas are tried in the order of the
+  cluster's replica set within each location group: the replicas of the local rack still
+  come first.
+
+`DefaultLoadBalancingPolicy` is sealed: a class that derived from it implements
+`ILoadBalancingPolicy` instead, delegating to a `DefaultLoadBalancingPolicy` if needed.
+
+When it connects, the driver also warns when the local rack of a policy matches no node
+of its local datacenter. The driver configuration report reports a local rack as a rack
+preference, the replicas' order without shuffling as `replica-set`, datacenter failover
+as a fallback to the other nodes, and a policy without token awareness as custom.
+
+### `TokenAwarePolicy`, `DCAwareRoundRobinPolicy` and `RoundRobinPolicy` are removed
+
+`DefaultLoadBalancingPolicy` is the one load balancing policy of the driver, as
+`DefaultPolicy` is in ScyllaDB's Rust driver: `TokenAwarePolicy`,
+`DCAwareRoundRobinPolicy` and `RoundRobinPolicy` are removed, and the default policy has
+their behaviors as options:
+
+| Removed | Replacement |
+|---|---|
+| `new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1"))` | `new DefaultLoadBalancingPolicy("dc1")` |
+| `new TokenAwarePolicy(new RoundRobinPolicy())` | `Policies.DefaultLoadBalancingPolicy` |
+| `new DCAwareRoundRobinPolicy("dc1")` | `new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc1", TokenAware = false })` |
+| `new RoundRobinPolicy()` | `new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false })` |
+
+`TokenAwarePolicy(new MyPolicy())`, which put the replicas of a request that the
+application's policy treated as local before the rest of its plan, has no replacement.
+The application's policy chooses the replicas itself, from the `MetadataSnapshot` it
+receives, with its own rule for which ones are local:
+
+```csharp
+public RoutingTarget? Pick(RoutingInfo routing, MetadataSnapshot metadata)
+{
+    if (routing?.RoutingKey != null)
+    {
+        // The replicas of the request, with their shard for a tablet
+        foreach (var replica in metadata.GetReplicas(routing))
+        {
+            if (IsLocal(replica.Host))
+            {
+                return replica;
+            }
+        }
+    }
+
+    return PickWithoutReplicas(routing, metadata);
+}
+```
+
+`Fallback` returns the local replicas the same way before the other nodes. To spread the
+requests across the replicas, start from a random one, unless `routing.ShouldRouteAsLwt`
+is true: a lightweight transaction should try them in the same order every time, so that
+clients send it to the same replica first.
+
+### `ILoadBalancingPolicy.Distance` is removed
+
+`Distance(Host)` is removed from `ILoadBalancingPolicy`, and from the driver's policies.
+A load balancing policy only routes requests: it no longer decides which nodes the
+driver connects to, and the size of their pools.
+
+Every node is now `Local`, whatever the load balancing policies, unless a host distance
+evaluator returns another distance for it: a policy that wraps another one, or an
+execution profile with another policy, doesn't change which nodes the driver connects
+to. With the driver's policies, the nodes of the other datacenters were `Remote` when
+the policy had a local datacenter, which gave them smaller pools, opened when a request
+is first routed to them.
+
+To decide the distance of some nodes yourself, set an evaluator with
+`Builder.WithHostDistanceEvaluator()`. It returns the distance of a node, or null to
+keep it local. To keep the previous distances of a policy with a local datacenter:
+
+```csharp
+Cluster.Builder()
+       .AddContactPoint("127.0.0.1")
+       .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy("dc1"))
+       .WithHostDistanceEvaluator(host => host.Datacenter is null or "dc1" ? HostDistance.Local : HostDistance.Remote)
+       .Build();
+```
+
+An application whose policy had a `Distance` method can keep its distances in one line:
+
+```csharp
+var policy = new MyPolicy();
+Cluster.Builder()
+       .AddContactPoint("127.0.0.1")
+       .WithLoadBalancingPolicy(policy)
+       .WithHostDistanceEvaluator(host => policy.Distance(host))
+       .Build();
+```
+
+- **Custom policies** delete their `Distance` method, or keep it as a method of their
+  own, for the evaluator. An explicit interface implementation of it no longer compiles.
+- **Without an evaluator, every node is now `Local`**, including with a policy that has
+  a local datacenter, such as `new DefaultLoadBalancingPolicy("dc1")`: with pool warmup,
+  which is on by default, a session then opens a pool to every node when it connects.
+  Without an evaluator, the driver warns when it connects if the nodes are in more than
+  one datacenter, or if an application's own policy still has a `Distance(Host)` method.
+- **A mock of `ILoadBalancingPolicy`** no longer sets up `Distance`.
 
 ### `ExecuteAsync` returns `AsyncRowSet`
 

@@ -144,9 +144,11 @@ namespace Cassandra.Data
         /// To be overridden in child classes to change the default <see cref="Builder"/> settings
         /// for building a <see cref="Cluster"/>.
         /// 
-        /// For example, some clients might want to specify the <see cref="DCAwareRoundRobinPolicy"/>
-        /// when building the <see cref="Cluster"/> so that the clients could talk to only the hosts
-        /// in specified datacenter for better performance.
+        /// For example, some clients might want to give the <see cref="DefaultLoadBalancingPolicy"/> a local
+        /// datacenter, so that their requests only go to the hosts of that datacenter for better performance, and to
+        /// set a <see cref="Builder.WithHostDistanceEvaluator"/> that makes the other hosts remote, so that they keep
+        /// full connection pools only to that datacenter. When the cluster starts, its control connection can still
+        /// connect to a contact point of another datacenter.
         /// </summary>
         /// <param name="builder">The <see cref="Builder"/> for building a <see cref="Cluster"/>.</param>
         protected virtual void OnBuildingCluster(Builder builder)

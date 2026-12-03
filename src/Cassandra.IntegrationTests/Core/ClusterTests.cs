@@ -49,7 +49,7 @@ namespace Cassandra.IntegrationTests.Core
             _testCluster = SimulacronCluster.CreateNew(1);
             using var cluster = ClusterBuilder()
                                 .AddContactPoint(_testCluster.InitialContactPoint)
-                                .WithLocalDatacenter("dc2")
+                                .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy("dc2"))
                                 .Build();
 
             // The node is in dc1

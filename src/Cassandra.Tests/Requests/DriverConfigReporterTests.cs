@@ -134,7 +134,7 @@ namespace Cassandra.Tests.Requests
             var options = new Dictionary<string, string>();
 
             new DriverConfigReporter(
-                    DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: new DCAwareRoundRobinPolicy(longDatacenter)))
+                    DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: new DefaultLoadBalancingPolicy(longDatacenter)))
                 .AddStartupOptions(options);
 
             Assert.IsFalse(options.ContainsKey(DriverConfigReporter.DriverConfigOption));
@@ -142,7 +142,7 @@ namespace Cassandra.Tests.Requests
             // The same configuration with a name of a sane length still reports, so it is the size that dropped it
             // and not the shape.
             var report = DriverConfigReporterTests.BuildReport(
-                DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: new DCAwareRoundRobinPolicy("dc1")));
+                DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: new DefaultLoadBalancingPolicy("dc1")));
 
             Assert.AreEqual("dc1", report["query"]["load-balancing"]["node-preference"]["local-dc"].Value<string>());
         }
@@ -185,65 +185,32 @@ namespace Cassandra.Tests.Requests
         }
 
         [Test]
-        public void Should_ReportTheConnectionNodePreference_When_EveryProfileAgrees()
+        public void Should_OmitTheConnectionNodePreference()
         {
-            // Pool membership follows the load balancing policies, so with one locality in play the connections
-            // are held to it. Reported at both levels: here it describes pooling, under query.load-balancing it
-            // describes routing.
-            var report = DriverConfigReporterTests.BuildReport(
-                DriverConfigReporterTests.WithPolicies(
-                    loadBalancingPolicy: new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1"))));
-
-            var preference = report["connection"]["node-preference"];
-            Assert.AreEqual("dc", preference["type"].Value<string>());
-            Assert.AreEqual("dc1", preference["local-dc"].Value<string>());
-            Assert.IsTrue(JToken.DeepEquals(preference, report["query"]["load-balancing"]["node-preference"]));
-            DriverConfigReporterTests.AssertConformsToSchema(report);
-        }
-
-        [Test]
-        public void Should_OmitTheConnectionNodePreference_When_ProfilesDisagree()
-        {
-            // Cluster.RetrieveAndSetDistance gives a host the closest distance any profile assigns it, so with
-            // two datacenters in play no single locality describes the connections. The default profile's own
-            // preference still stands under query.load-balancing, which is about routing.
-            var config = new TestConfigurationBuilder
+            // Every host is pooled as local, whatever the datacenter the policy routes to, unless a host distance
+            // evaluator, which the report can't describe, says otherwise. The policy's preference is reported under
+            // query.load-balancing, where it describes routing.
+            foreach (var evaluator in new Func<Host, HostDistance?>[] { null, _ => HostDistance.Remote })
             {
-                Policies = new Cassandra.Policies(
-                    new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc1")),
-                    Cassandra.Policies.DefaultReconnectionPolicy,
-                    Cassandra.Policies.DefaultRetryPolicy,
-                    Cassandra.Policies.DefaultSpeculativeExecutionPolicy,
-                    Cassandra.Policies.DefaultTimestampGenerator,
-                    null),
-                ExecutionProfiles = new Dictionary<string, IExecutionProfile>
+                var config = new TestConfigurationBuilder
                 {
-                    {
-                        "other",
-                        new ExecutionProfileBuilder()
-                            .WithLoadBalancingPolicy(new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc2")))
-                            .CastToClass()
-                            .Build()
-                    }
-                }
-            }.Build();
+                    Policies = new Cassandra.Policies(
+                        new DefaultLoadBalancingPolicy("dc1"),
+                        Cassandra.Policies.DefaultReconnectionPolicy,
+                        Cassandra.Policies.DefaultRetryPolicy,
+                        Cassandra.Policies.DefaultSpeculativeExecutionPolicy,
+                        Cassandra.Policies.DefaultTimestampGenerator,
+                        null),
+                    HostDistanceEvaluator = evaluator
+                }.Build();
 
-            var report = DriverConfigReporterTests.BuildReport(config);
+                var report = DriverConfigReporterTests.BuildReport(config);
 
-            Assert.IsNull(report["connection"]["node-preference"]);
-            Assert.AreEqual("dc1", report["query"]["load-balancing"]["node-preference"]["local-dc"].Value<string>());
-            DriverConfigReporterTests.AssertConformsToSchema(report);
-        }
-
-        [Test]
-        public void Should_OmitTheConnectionNodePreference_When_APolicyExpressesNoLocality()
-        {
-            // Round robin treats every host as local, so it asks for no locality and there is none to report.
-            var report = DriverConfigReporterTests.BuildReport(
-                DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: new RoundRobinPolicy()));
-
-            Assert.IsNull(report["connection"]["node-preference"]);
-            DriverConfigReporterTests.AssertConformsToSchema(report);
+                Assert.IsNull(report["connection"]["node-preference"]);
+                Assert.AreEqual(
+                    "dc1", report["query"]["load-balancing"]["node-preference"]["local-dc"].Value<string>());
+                DriverConfigReporterTests.AssertConformsToSchema(report);
+            }
         }
 
         [Test]
@@ -707,18 +674,16 @@ namespace Cassandra.Tests.Requests
         public void Should_ReportATokenAwareLoadBalancingPolicy()
         {
             var report = DriverConfigReporterTests.BuildReport(
-                DriverConfigReporterTests.WithPolicies(
-                    loadBalancingPolicy: new TokenAwarePolicy(new DCAwareRoundRobinPolicy("dc2"))));
+                DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: new DefaultLoadBalancingPolicy("dc2")));
 
             var policy = report["query"]["load-balancing"]["policy"];
             Assert.AreEqual("token-aware", policy["type"].Value<string>());
-            // TokenAwarePolicy starts the local replicas at a pseudo-random index for every query plan.
+            // The policy starts the local replicas at a random one for every query plan.
             Assert.AreEqual("shuffle", policy["load-distribution"].Value<string>());
             Assert.IsFalse(policy["fallback-to-non-preferred-nodes"].Value<bool>());
             // The driver does not reorder candidates on runtime signals.
             Assert.IsNull(policy["adaptive-ordering"]);
 
-            // The datacenter preference comes from a policy two levels into the chain.
             var preference = report["query"]["load-balancing"]["node-preference"];
             Assert.AreEqual("dc", preference["type"].Value<string>());
             Assert.AreEqual("dc2", preference["local-dc"].Value<string>());
@@ -726,36 +691,19 @@ namespace Cassandra.Tests.Requests
         }
 
         [Test]
-        public void Should_NotReportFallback_For_ARoundRobinChild()
+        public void Should_NotReportFallback_For_A_Policy_Without_Local_Datacenter()
         {
-            // Round robin treats every host as local, so in a multi-datacenter cluster a query can land on a
-            // remote node — but it declares no preference for a request to fall outside of, and none is reported
-            // under node-preference, which is what the flag is defined against. Cross-driver decision: false is
-            // the least misleading answer available, the schema requiring the flag either way.
-            var report = DriverConfigReporterTests.BuildReport(
-                DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: new TokenAwarePolicy(new RoundRobinPolicy())));
+            // Without a local datacenter, every host is local, so in a multi-datacenter cluster a query can land on
+            // a remote node — but the policy declares no preference for a request to fall outside of, and none is
+            // reported under node-preference, which is what the flag is defined against. Cross-driver decision:
+            // false is the least misleading answer available, the schema requiring the flag either way.
+            var report = DriverConfigReporterTests.BuildReport(DriverConfigReporterTests.WithPolicies(
+                loadBalancingPolicy: new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions())));
 
             var policy = report["query"]["load-balancing"]["policy"];
             Assert.AreEqual("token-aware", policy["type"].Value<string>());
             Assert.IsFalse(policy["fallback-to-non-preferred-nodes"].Value<bool>());
             Assert.IsNull(report["query"]["load-balancing"]["node-preference"]);
-            DriverConfigReporterTests.AssertConformsToSchema(report);
-        }
-
-        [Test]
-        public void Should_ReportACustomLoadBalancingPolicy_When_ADriverPolicyWrapsAnApplicationOne()
-        {
-            // The flags describe the whole chain, and this one reaches a policy whose query plans the reporter
-            // cannot see, so they cannot be derived. Reporting the built-in shape would assert a load
-            // distribution and a fallback behaviour that nothing here knows to be true.
-            var report = DriverConfigReporterTests.BuildReport(
-                DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: new TokenAwarePolicy(new FakeLoadBalancingPolicy())));
-
-            var policy = report["query"]["load-balancing"]["policy"];
-            Assert.AreEqual("custom", policy["type"].Value<string>());
-            Assert.AreEqual("TokenAwarePolicy", policy["name"].Value<string>());
-            Assert.IsNull(policy["load-distribution"]);
-            Assert.IsNull(policy["fallback-to-non-preferred-nodes"]);
             DriverConfigReporterTests.AssertConformsToSchema(report);
         }
 
@@ -767,6 +715,55 @@ namespace Cassandra.Tests.Requests
 
             Assert.AreEqual("token-aware", report["query"]["load-balancing"]["policy"]["type"].Value<string>());
             Assert.AreEqual("dc3", report["query"]["load-balancing"]["node-preference"]["local-dc"].Value<string>());
+            DriverConfigReporterTests.AssertConformsToSchema(report);
+        }
+
+        [Test]
+        public void Should_ReportTheOptionsOfADefaultLoadBalancingPolicy()
+        {
+            var report = DriverConfigReporterTests.BuildReport(DriverConfigReporterTests.WithPolicies(
+                loadBalancingPolicy: new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions
+                {
+                    LocalDatacenter = "dc3",
+                    LocalRack = "rack2",
+                    DatacenterFailover = true,
+                    ShuffleReplicas = false
+                })));
+
+            var loadBalancing = report["query"]["load-balancing"];
+            Assert.AreEqual("token-aware", loadBalancing["policy"]["type"].Value<string>());
+            Assert.AreEqual("replica-set", loadBalancing["policy"]["load-distribution"].Value<string>());
+            Assert.IsTrue(loadBalancing["policy"]["fallback-to-non-preferred-nodes"].Value<bool>());
+            Assert.AreEqual("rack", loadBalancing["node-preference"]["type"].Value<string>());
+            Assert.AreEqual("dc3", loadBalancing["node-preference"]["local-dc"].Value<string>());
+            Assert.AreEqual("rack2", loadBalancing["node-preference"]["local-rack"].Value<string>());
+            DriverConfigReporterTests.AssertConformsToSchema(report);
+        }
+
+        [Test]
+        public void Should_ReportAFallback_When_ADefaultLoadBalancingPolicyPrefersARack()
+        {
+            // The plans go on to the other racks of the local datacenter
+            var report = DriverConfigReporterTests.BuildReport(DriverConfigReporterTests.WithPolicies(
+                loadBalancingPolicy: new DefaultLoadBalancingPolicy(
+                    new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc1", LocalRack = "rack1" })));
+
+            var policy = report["query"]["load-balancing"]["policy"];
+            Assert.IsTrue(policy["fallback-to-non-preferred-nodes"].Value<bool>());
+            DriverConfigReporterTests.AssertConformsToSchema(report);
+        }
+
+        [Test]
+        public void Should_ReportNoFallback_When_ADefaultLoadBalancingPolicyWithoutLocalDcFailsOver()
+        {
+            // Without a local datacenter every node is preferred, so there is no node to fall back to
+            var report = DriverConfigReporterTests.BuildReport(DriverConfigReporterTests.WithPolicies(
+                loadBalancingPolicy: new DefaultLoadBalancingPolicy(
+                    new DefaultLoadBalancingPolicyOptions { DatacenterFailover = true })));
+
+            var policy = report["query"]["load-balancing"]["policy"];
+            Assert.AreEqual("shuffle", policy["load-distribution"].Value<string>());
+            Assert.IsFalse(policy["fallback-to-non-preferred-nodes"].Value<bool>());
             DriverConfigReporterTests.AssertConformsToSchema(report);
         }
 
@@ -801,17 +798,21 @@ namespace Cassandra.Tests.Requests
 
         private static IEnumerable<object[]> NonTokenAwareBuiltInPolicies()
         {
-            yield return new object[] { new RoundRobinPolicy(), "RoundRobinPolicy" };
-            yield return new object[] { new DCAwareRoundRobinPolicy("dc1"), "DCAwareRoundRobinPolicy" };
+            yield return new object[]
+            {
+                new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }),
+                "DefaultLoadBalancingPolicy"
+            };
         }
 
         [Test]
-        public void Should_ReportTheDatacenterPreference_When_TheChainIsReportedAsCustom()
+        public void Should_ReportTheDatacenterPreference_When_ThePolicyIsReportedAsCustom()
         {
-            // node-preference is a sibling of the policy rather than part of it, so a chain the schema has no
+            // node-preference is a sibling of the policy rather than part of it, so a policy the schema has no
             // built-in shape for still contributes its datacenter preference.
-            var report = DriverConfigReporterTests.BuildReport(
-                DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: new DCAwareRoundRobinPolicy("dc1")));
+            var report = DriverConfigReporterTests.BuildReport(DriverConfigReporterTests.WithPolicies(
+                loadBalancingPolicy: new DefaultLoadBalancingPolicy(
+                    new DefaultLoadBalancingPolicyOptions { LocalDatacenter = "dc1", TokenAware = false })));
 
             Assert.AreEqual("custom", report["query"]["load-balancing"]["policy"]["type"].Value<string>());
 
@@ -830,26 +831,6 @@ namespace Cassandra.Tests.Requests
             var policy = report["query"]["load-balancing"]["policy"];
             Assert.AreEqual("custom", policy["type"].Value<string>());
             Assert.AreEqual("FakeLoadBalancingPolicy", policy["name"].Value<string>());
-            Assert.IsNull(report["query"]["load-balancing"]["node-preference"]);
-            DriverConfigReporterTests.AssertConformsToSchema(report);
-        }
-
-        [Test]
-        public void Should_StopWalkingTheLoadBalancingChain_At_TheBound()
-        {
-            // Nested past the reporter's chain bound of 16. The walk must stop rather than follow an arbitrarily
-            // deep chain, which is observable here: the datacenter-aware policy sits below the bound and so is
-            // never seen, leaving no node preference to report.
-            ILoadBalancingPolicy policy = new DCAwareRoundRobinPolicy("dc1");
-            for (var i = 0; i < 20; i++)
-            {
-                policy = new TokenAwarePolicy(policy);
-            }
-
-            var report = DriverConfigReporterTests.BuildReport(
-                DriverConfigReporterTests.WithPolicies(loadBalancingPolicy: policy));
-
-            Assert.AreEqual("token-aware", report["query"]["load-balancing"]["policy"]["type"].Value<string>());
             Assert.IsNull(report["query"]["load-balancing"]["node-preference"]);
             DriverConfigReporterTests.AssertConformsToSchema(report);
         }
@@ -884,7 +865,7 @@ namespace Cassandra.Tests.Requests
                     {
                         Configuration.DefaultExecutionProfileName,
                         new ExecutionProfileBuilder()
-                            .WithLoadBalancingPolicy(new RoundRobinPolicy())
+                            .WithLoadBalancingPolicy(new FakeLoadBalancingPolicy())
                             .WithRetryPolicy(FallthroughRetryPolicy.Instance)
                             .WithSpeculativeExecutionPolicy(new ConstantSpeculativeExecutionPolicy(50, 2))
                             .CastToClass()
@@ -895,7 +876,8 @@ namespace Cassandra.Tests.Requests
 
             var report = DriverConfigReporterTests.BuildReport(config);
 
-            Assert.AreEqual("RoundRobinPolicy", report["query"]["load-balancing"]["policy"]["name"].Value<string>());
+            Assert.AreEqual(
+                "FakeLoadBalancingPolicy", report["query"]["load-balancing"]["policy"]["name"].Value<string>());
             Assert.AreEqual("fallthrough", report["query"]["retry"]["policy"]["type"].Value<string>());
             Assert.AreEqual("constant", report["query"]["speculative-execution"]["policy"]["type"].Value<string>());
             DriverConfigReporterTests.AssertConformsToSchema(report);
@@ -1276,11 +1258,6 @@ namespace Cassandra.Tests.Requests
 
         private class FakeLoadBalancingPolicy : ILoadBalancingPolicy
         {
-            public HostDistance Distance(Host host)
-            {
-                return HostDistance.Local;
-            }
-
             public RoutingTarget? Pick(RoutingInfo routing, MetadataSnapshot cluster)
             {
                 foreach (var target in Fallback(routing, cluster))

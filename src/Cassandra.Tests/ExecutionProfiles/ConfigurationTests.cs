@@ -25,10 +25,10 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_MapProfileToOptionsCorrectly_When_AllSettingsAreProvided()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
-            var lbpGraph = new RoundRobinPolicy();
+            var lbpGraph = TestHelper.RoundRobinPolicy();
             var sepGraph = new ConstantSpeculativeExecutionPolicy(2000, 1);
             var rpGraph = new LoggingRetryPolicy(new DefaultRetryPolicy());
             var cluster =
@@ -75,7 +75,7 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_MapDefaultProfileToDefaultOptionsCorrectly_When_AllSettingsAreProvided()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
             var cluster =
@@ -108,7 +108,7 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_MapProfileToOptionsWithAllSettingsFromCluster_When_NoSettingIsProvided()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
             var tg = new AtomicMonotonicTimestampGenerator();
@@ -166,7 +166,7 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_MapProfileToOptionsWithSomeSettingsFromCluster_When_SomeSettingAreNotProvided()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var sepProfile = new ConstantSpeculativeExecutionPolicy(200, 50);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
@@ -229,7 +229,7 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_MapProfileToOptionsWithSomeSettingsFromBaseProfile_When_ADerivedProfileIsProvided()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var sepProfile = new ConstantSpeculativeExecutionPolicy(200, 50);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
@@ -302,7 +302,7 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_MapDefaultProfileToOptionsWithAllSettingsFromCluster_When_NoSettingIsProvided()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
             var tg = new AtomicMonotonicTimestampGenerator();
@@ -344,7 +344,7 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_MapDefaultProfileToOptionsWithAllSettingsFromCluster_When_NoProfileIsChangedOrAdded()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
             var tg = new AtomicMonotonicTimestampGenerator();
@@ -385,7 +385,7 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_MapOptionsToProfileCorrectly_When_AllSettingsAreProvided()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
             var cluster = Cluster.Builder().AddContactPoint("127.0.0.1").WithExecutionProfiles(opts =>
@@ -427,7 +427,7 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_MapDefaultOptionsToDefaultProfileCorrectly_When_AllSettingsAreProvided()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
             var cluster = Cluster.Builder().AddContactPoint("127.0.0.1").WithExecutionProfiles(opts =>
@@ -454,7 +454,7 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_MapOptionsToProfileWithAllSettingsFromCluster_When_NoProfileIsChangedOrAdded()
         {
-            var lbp = new RoundRobinPolicy();
+            var lbp = TestHelper.RoundRobinPolicy();
             var sep = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var rp = new LoggingRetryPolicy(new DefaultRetryPolicy());
             var tg = new AtomicMonotonicTimestampGenerator();
@@ -491,9 +491,9 @@ namespace Cassandra.Tests.ExecutionProfiles
         [Test]
         public void Should_SetLegacyProperties_When_PoliciesAreProvidedByDefaultProfile()
         {
-            var lbp1 = new RoundRobinPolicy();
+            var lbp1 = TestHelper.RoundRobinPolicy();
             var sep1 = new ConstantSpeculativeExecutionPolicy(1000, 1);
-            var lbp2 = new RoundRobinPolicy();
+            var lbp2 = TestHelper.RoundRobinPolicy();
             var sep2 = new ConstantSpeculativeExecutionPolicy(1000, 1);
             var retryPolicy = new DefaultRetryPolicy();
             var retryPolicy2 = new DefaultRetryPolicy();

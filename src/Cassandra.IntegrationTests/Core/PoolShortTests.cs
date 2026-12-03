@@ -56,7 +56,7 @@ namespace Cassandra.IntegrationTests.Core
                         .SetHeartBeatInterval(0))
                     .WithRetryPolicy(AlwaysIgnoreRetryPolicy.Instance)
                     .WithSocketOptions(new SocketOptions().SetReadTimeoutMillis(0).SetStreamMode(useStreamMode))
-                    .WithLoadBalancingPolicy(new RoundRobinPolicy());
+                    .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions { TokenAware = false }));
                 using (var cluster = builder.Build())
                 {
                     var session = (IInternalSession)cluster.Connect();
@@ -292,7 +292,9 @@ namespace Cassandra.IntegrationTests.Core
             using (var testCluster = SimulacronCluster.CreateNew(new SimulacronOptions { Nodes = $"{nodeLength},3" }))
             using (var cluster = ClusterBuilder()
                                         .AddContactPoint(testCluster.InitialContactPoint)
-                                        .WithLocalDatacenter("dc1")
+                                        .WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy("dc1"))
+                                        .WithHostDistanceEvaluator(
+                                            host => host.Datacenter == "dc1" ? HostDistance.Local : HostDistance.Remote)
                                         .WithPoolingOptions(poolingOptions).Build())
             {
                 var session = await cluster.ConnectAsync().ConfigureAwait(false);
@@ -606,10 +608,11 @@ namespace Cassandra.IntegrationTests.Core
             // The last host is marked as ignored once it's known: the driver gets the distance of the host of each
             // request
             Host ignored = null;
-            var lbp = new TestHelper.CustomLoadBalancingPolicy(
-                (metadata, routing) => metadata.Hosts,
-                host => host.Equals(Volatile.Read(ref ignored)) ? HostDistance.Ignored : HostDistance.Local);
-            var builder = ClusterBuilder().WithLoadBalancingPolicy(lbp);
+            var lbp = new TestHelper.CustomLoadBalancingPolicy((metadata, routing) => metadata.Hosts);
+            var builder = ClusterBuilder()
+                          .WithLoadBalancingPolicy(lbp)
+                          .WithHostDistanceEvaluator(
+                              host => host.Equals(Volatile.Read(ref ignored)) ? HostDistance.Ignored : null);
 
             using (var testCluster = SimulacronCluster.CreateNew(new SimulacronOptions { Nodes = "3" }))
             using (var cluster = builder.AddContactPoint(testCluster.InitialContactPoint).Build())

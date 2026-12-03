@@ -49,7 +49,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         public void ReplicationFactorOne_TokenAware()
         {
             ITestCluster testCluster = TestClusterManager.GetNonShareableTestCluster(3);
-            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy()));
+            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions()));
             testCluster.InitClient();
 
             _policyTestTools.CreateSchema(testCluster.Session, 1);
@@ -180,7 +180,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         public void ReplicationFactorTwo_TokenAware()
         {
             ITestCluster testCluster = TestClusterManager.GetNonShareableTestCluster(3);
-            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy()));
+            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions()));
             testCluster.InitClient();
 
             _policyTestTools.CreateSchema(testCluster.Session, 2);
@@ -317,7 +317,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         public void ReplicationFactorThree_TokenAware()
         {
             ITestCluster testCluster = TestClusterManager.GetNonShareableTestCluster(3);
-            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy()));
+            testCluster.Builder = ClusterBuilder().WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions()));
             testCluster.InitClient();
 
             _policyTestTools.CreateSchema(testCluster.Session, 3);

@@ -314,7 +314,7 @@ namespace Cassandra.Tests
         public void BatchStatement_Should_UseRoutingKeyAndKeyspaceOfFirstStatement_When_TokenAwareLbpIsUsed()
         {
             var rawRoutingKey = new byte[] { 1, 2, 3, 4 };
-            var lbp = new TokenAwarePolicy(new ClusterTests.FakeLoadBalancingPolicy());
+            var lbp = new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions());
             var clusterMock = Mock.Of<IInternalCluster>();
             Mock.Get(clusterMock).Setup(c => c.AllHosts())
                 .Returns(new List<Host>());

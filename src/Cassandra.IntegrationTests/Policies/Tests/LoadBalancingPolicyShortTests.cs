@@ -101,7 +101,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         {
             // Setup
             var policyTestTools = new PolicyTestTools();
-            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy())));
+            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions())));
 
             // Test
             var session = cluster.Connect();
@@ -138,7 +138,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         {
             // Setup
             PolicyTestTools policyTestTools = new PolicyTestTools();
-            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy())));
+            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions())));
 
             // Test
             var session = cluster.Connect();
@@ -174,7 +174,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         {
             // Setup
             PolicyTestTools policyTestTools = new PolicyTestTools();
-            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy())));
+            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions())));
 
             // Test
             var session = cluster.Connect();
@@ -213,7 +213,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         {
             // Setup
             PolicyTestTools policyTestTools = new PolicyTestTools();
-            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy())));
+            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions())));
 
             // Test
             var session = cluster.Connect();
@@ -253,7 +253,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         {
             // Setup
             PolicyTestTools policyTestTools = new PolicyTestTools();
-            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy())));
+            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions())));
 
             // Test
             var session = cluster.Connect();
@@ -289,7 +289,7 @@ namespace Cassandra.IntegrationTests.Policies.Tests
         {
             // Setup
             PolicyTestTools policyTestTools = new PolicyTestTools();
-            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new TokenAwarePolicy(new RoundRobinPolicy())));
+            var cluster = GetNewTemporaryCluster(b => b.WithLoadBalancingPolicy(new DefaultLoadBalancingPolicy(new DefaultLoadBalancingPolicyOptions())));
 
             var session = cluster.Connect();
             var ks = TestUtils.GetUniqueKeyspaceName().ToLowerInvariant();

@@ -49,7 +49,7 @@ namespace Cassandra
         private string _defaultKeyspace;
 
         private ILoadBalancingPolicy _loadBalancingPolicy;
-        private string _localDatacenter;
+        private Func<Host, HostDistance?> _hostDistance;
         private ITimestampGenerator _timestampGenerator;
         private IColumnEncryptionPolicy _columnEncryptionPolicy;
         private int _port = ProtocolOptions.DefaultPort;
@@ -186,6 +186,7 @@ namespace Cassandra
                 _allowBetaProtocolVersions,
                 requestTracker: _requestTracker,
                 driverConfigReportingEnabled: _driverConfigReportingEnabled);
+            config.HostDistanceEvaluator = _hostDistance;
 
             return config;
         }
@@ -219,18 +220,7 @@ namespace Cassandra
 
         private Policies GetPolicies()
         {
-            if (_localDatacenter != null
-                && (_loadBalancingPolicy != null
-                    || (_profiles.TryGetValue(Configuration.DefaultExecutionProfileName, out var defaultProfile)
-                        && defaultProfile.LoadBalancingPolicy != null)))
-            {
-                Builder.Logger.Warning(
-                    "A local datacenter was provided through the Builder.WithLocalDatacenter method, but a load balancing " +
-                    "policy was configured, which takes precedence: the local datacenter only applies to the default " +
-                    "load balancing policy. Give the configured policy the local datacenter instead.");
-            }
-
-            var lbp = _loadBalancingPolicy ?? DefaultLoadBalancingPolicy();
+            var lbp = _loadBalancingPolicy;
             var sep = _speculativeExecutionPolicy;
             var rep = _retryPolicy;
 
@@ -549,37 +539,39 @@ namespace Cassandra
         }
 
         /// <summary>
-        /// Sets the local datacenter of the default load balancing policy, which the driver uses when no load balancing
-        /// policy is configured, through <see cref="WithLoadBalancingPolicy"/> or the default execution profile. Its
-        /// requests then only go to the nodes of that datacenter, and to the nodes whose datacenter is unknown, which
-        /// it treats as local.
+        /// Sets an evaluator of the distance of each node, which decides whether the driver connects to it and the
+        /// size of its connection pool, as configured with <see cref="PoolingOptions"/>:
+        /// <list type="bullet">
+        /// <item><see cref="HostDistance.Local"/>: the driver opens the node's pool when a session connects, with
+        /// <see cref="PoolingOptions.SetWarmup"/>, which is on by default.</item>
+        /// <item><see cref="HostDistance.Remote"/>: the driver opens it when a request is first routed to the node.
+        /// </item>
+        /// <item><see cref="HostDistance.Ignored"/>: the driver opens no pool to the node, and skips it in query
+        /// plans. When the driver starts, the control connection can still connect to it if it's a contact point.
+        /// </item>
+        /// </list>
         /// <para>
-        /// Without a local datacenter, the default policy treats every node as local, and uses the nodes of every
-        /// datacenter. A configured load balancing policy isn't affected: set the local datacenter in its constructor
-        /// instead, for instance with <see cref="Policies.NewDefaultLoadBalancingPolicy"/>.
+        /// By default, every node is local, whatever the load balancing policies, which only route requests: with pool
+        /// warmup, a session opens a pool to every node when it connects. To only keep full pools in one datacenter,
+        /// return <see cref="HostDistance.Remote"/> for the nodes of the others:
+        /// </para>
+        /// <code>
+        /// .WithHostDistanceEvaluator(
+        ///     host => host.Datacenter is null or "dc1" ? HostDistance.Local : HostDistance.Remote)
+        /// </code>
+        /// <para>
+        /// The nodes it returns null for are local, even when it returned another distance for them before. The driver
+        /// calls it whenever it gets the distance of a node, including for each node a request tries, so it should be
+        /// fast; it can return a different distance over time, which the driver uses the next time it gets the node's
+        /// distance. The distances don't change the order of the query plans, but an ignored node is skipped.
         /// </para>
         /// </summary>
-        /// <param name="localDatacenter">The name of the local datacenter, as known by the cluster.</param>
+        /// <param name="evaluator">The evaluator, or null to remove it.</param>
         /// <returns>this Builder</returns>
-        public Builder WithLocalDatacenter(string localDatacenter)
+        public Builder WithHostDistanceEvaluator(Func<Host, HostDistance?> evaluator)
         {
-            if (string.IsNullOrEmpty(localDatacenter))
-            {
-                throw new ArgumentException("The local datacenter can't be null or empty.", nameof(localDatacenter));
-            }
-
-            _localDatacenter = localDatacenter;
+            _hostDistance = evaluator;
             return this;
-        }
-
-        /// <summary>
-        /// Returns the default load balancing policy with the local datacenter of
-        /// <see cref="WithLocalDatacenter"/>, or null when none was set, for <see cref="Policies"/> to use its
-        /// default.
-        /// </summary>
-        private ILoadBalancingPolicy DefaultLoadBalancingPolicy()
-        {
-            return _localDatacenter == null ? null : Policies.NewDefaultLoadBalancingPolicy(_localDatacenter);
         }
 
         /// <summary>
@@ -588,8 +580,7 @@ namespace Cassandra
         /// </para>
         /// <para>
         /// If no load balancing policy is set through this method or in the default execution profile, the driver uses
-        /// <see cref="Policies.DefaultLoadBalancingPolicy"/>, with the local datacenter of
-        /// <see cref="WithLocalDatacenter"/> if one is set.
+        /// <see cref="Policies.DefaultLoadBalancingPolicy"/>, which has no local datacenter.
         /// </para>
         /// <para>
         /// To specify the local datacenter with the default load balancing policy, use the following method to create a
@@ -1059,7 +1050,7 @@ namespace Cassandra
         /// </para>
         /// <para>
         /// In case you disable Metadata synchronization, please ensure you invoke <see cref="ICluster.RefreshSchemaAsync"/> in order to keep the token metadata up to date
-        /// otherwise you will not be getting everything you can out of token aware routing, i.e. <see cref="TokenAwarePolicy"/>, which is enabled by the default.
+        /// otherwise you will not be getting everything you can out of token aware routing, i.e. of the <see cref="DefaultLoadBalancingPolicy"/>, which is token aware by default.
         /// </para>
         /// <para>
         /// Disabling this feature has the following impact:
@@ -1068,7 +1059,7 @@ namespace Cassandra
         ///
         /// <item><description>
         /// Token metadata will not be computed and stored.
-        /// This means that token aware routing (<see cref="TokenAwarePolicy"/>, enabled by default) will only work correctly
+        /// This means that token aware routing (<see cref="DefaultLoadBalancingPolicy"/>, token aware by default) will only work correctly
         /// if you keep the token metadata up to date using the <see cref="ICluster.RefreshSchemaAsync"/> method.
         /// If you wish to go this route of manually refreshing the metadata then
         /// it's recommended to refresh only the keyspaces that this application will use, by passing the <code>keyspace</code> parameter.

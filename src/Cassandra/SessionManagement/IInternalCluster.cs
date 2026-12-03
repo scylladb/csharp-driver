@@ -68,7 +68,9 @@ namespace Cassandra.SessionManagement
         MetadataSnapshot GetMetadataSnapshot();
 
         /// <summary>
-        /// Helper method to retrieve the aggregate distance from all configured LoadBalancingPolicies and set it at Host level.
+        /// Gets the distance of the host, which the host distance evaluator returns, or <see cref="HostDistance.Local"/>
+        /// without one or when it returns null, whatever the local datacenters of the load balancing policies, and
+        /// sets it at Host level.
         /// </summary>
         HostDistance RetrieveAndSetDistance(Host host);
 
