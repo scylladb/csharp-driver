@@ -34,7 +34,8 @@ namespace Cassandra
     /// </summary>
     public class NoHostAvailableException : DriverException
     {
-        private const string StartMessage = "All hosts tried for query failed (tried ";
+        internal const string DiagnosticMessage = "All hosts tried for query failed";
+        private const string StartMessage = DiagnosticMessage + " (tried ";
         private const int MaxTriedInfo = 2;
 
         /// <summary>
