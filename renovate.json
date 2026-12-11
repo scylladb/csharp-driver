@@ -54,6 +54,20 @@
       "enabled": false
     },
     {
+      "description": "Match exclude-newer in docs/pyproject.toml.",
+      "matchManagers": ["pep621"],
+      "matchFileNames": ["docs/pyproject.toml"],
+      "minimumReleaseAge": "7 days",
+      "matchBaseBranches": ["master"]
+    },
+    {
+      "description": "The theme is exempt, as in docs/pyproject.toml.",
+      "matchManagers": ["pep621"],
+      "matchPackageNames": ["sphinx-scylladb-theme"],
+      "minimumReleaseAge": null,
+      "matchBaseBranches": ["master"]
+    },
+    {
       "description": "Allow only security updates on the 3.22 maintenance branch",
       "matchBaseBranches": ["branch-3.22"],
       "matchPackageNames": ["*"],
