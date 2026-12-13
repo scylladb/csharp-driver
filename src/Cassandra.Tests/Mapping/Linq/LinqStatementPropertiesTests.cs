@@ -92,6 +92,32 @@ namespace Cassandra.Tests.Mapping.Linq
                     Times.Once);
         }
 
+        [Test]
+        public void Should_KeepQueryProperties_When_SelectIsCalledAfterGroupBy()
+        {
+            var session = GetSession((q, v) => { });
+            var map = new Map<AllTypesEntity>()
+                      .ExplicitColumns()
+                      .Column(t => t.DoubleValue, cm => cm.WithName("val"))
+                      .Column(t => t.IntValue, cm => cm.WithName("id"))
+                      .PartitionKey(t => t.IntValue)
+                      .KeyspaceName("ks1")
+                      .TableName("tbl1");
+            var grouped = GetTable<AllTypesEntity>(session, map).GroupBy(t => t.IntValue);
+            grouped.SetConsistencyLevel(ConsistencyLevel.LocalQuorum);
+            grouped.SetPageSize(20);
+            grouped.SetReadTimeoutMillis(5000);
+
+            grouped.Select(g => new AllTypesEntity { IntValue = g.Key }).Execute();
+
+            Mock.Get(session)
+                .Verify(s => s.ExecuteAsync(It.Is<BoundStatement>(statement =>
+                        statement.ConsistencyLevel == ConsistencyLevel.LocalQuorum
+                        && statement.PageSize == 20
+                        && statement.ReadTimeoutMillis == 5000), It.IsAny<string>()),
+                    Times.Once);
+        }
+
         private static IEnumerable<TestCase<AllTypesEntity>> GetTestCases()
         {
             return new List<TestCase<AllTypesEntity>>

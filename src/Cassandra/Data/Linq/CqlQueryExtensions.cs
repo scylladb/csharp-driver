@@ -89,7 +89,7 @@ namespace Cassandra.Data.Linq
             var expression = Expression.Call(null, CqlMthHelps.SelectMi, new[] { source.Expression, selector });
             var result = new ClientProjectionCqlQuery<IGrouping<TGroup, TSource>, TResult>(
                 expression, source, selector, false);
-            result.CopyQueryPropertiesTo(result);
+            source.CopyQueryPropertiesTo(result);
             return result;
         }
 
