@@ -67,7 +67,7 @@ namespace Cassandra.Serialization
             var map = GetUdtMap(udtInfo.Name);
             if (map == null)
             {
-                return buffer;
+                return Utils.FromOffset(buffer, offset, length);
             }
             var valuesList = new object[udtInfo.Fields.Count];
             var maxOffset = offset + length;

@@ -669,6 +669,30 @@ namespace Cassandra.Tests
             return columnInfo;
         }
 
+        [Test]
+        public void Deserialize_Should_Return_Only_The_Value_Slice_For_Nested_Unmapped_Udts()
+        {
+            var serializer = NewInstance(ProtocolVersion.V4);
+            var udtInfo = new UdtColumnInfo("ks1.unmapped");
+            // List of two elements: element count, then each element prefixed by its length
+            var buffer = new byte[] { 0, 0, 0, 2, 0, 0, 0, 2, 1, 2, 0, 0, 0, 3, 3, 4, 5 };
+
+            var result = (IEnumerable<byte[]>)serializer.Deserialize(
+                buffer, ColumnTypeCode.List, new ListColumnInfo { ValueTypeCode = ColumnTypeCode.Udt, ValueTypeInfo = udtInfo });
+
+            CollectionAssert.AreEqual(new[] { new byte[] { 1, 2 }, new byte[] { 3, 4, 5 } }, result);
+        }
+
+        [Test]
+        public void Deserialize_Should_Return_Only_The_Value_Slice_For_Unknown_Types()
+        {
+            var serializer = NewInstance(ProtocolVersion.V4);
+
+            var result = serializer.Deserialize(ProtocolVersion.V4, new byte[] { 1, 2, 3, 4 }, 1, 2, (ColumnTypeCode)0x7F, null);
+
+            CollectionAssert.AreEqual(new byte[] { 2, 3 }, (byte[])result);
+        }
+
         /// <summary>
         /// Helper method to generate a set column info of nested sets
         /// </summary>
