@@ -28,6 +28,38 @@ namespace Cassandra.Tests.Mapping.Linq
     {
 
         [Test]
+        [TestCase(true)]
+        [TestCase(false)]
+        public void Batch_SetTimestamp_IsAppliedToTheExecutedBatch(bool useStatementInterface)
+        {
+            BatchStatement statement = null;
+            var session = GetSession<BatchStatement>(new RowSet(), stmt => statement = stmt);
+            var map = new Map<AllTypesEntity>()
+                .ExplicitColumns()
+                .Column(t => t.UuidValue, cm => cm.WithName("id"))
+                .PartitionKey(t => t.UuidValue)
+                .TableName("tbl1");
+            var table = GetTable<AllTypesEntity>(session, map);
+            var id = Guid.NewGuid();
+            var timestamp = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            var batch = session.CreateBatch();
+            batch.Append(table.Where(_ => _.UuidValue == id).Delete());
+            if (useStatementInterface)
+            {
+                ((IStatement)batch).SetTimestamp(timestamp);
+            }
+            else
+            {
+                batch.SetTimestamp(timestamp);
+            }
+
+            batch.Execute();
+
+            Assert.NotNull(statement);
+            Assert.AreEqual(timestamp, statement.Timestamp);
+        }
+
+        [Test]
         [TestCase(null)]
         [TestCase(BatchType.Logged)]
         [TestCase(BatchType.Unlogged)]
