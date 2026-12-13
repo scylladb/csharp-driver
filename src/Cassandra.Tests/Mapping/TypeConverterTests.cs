@@ -202,6 +202,14 @@ namespace Cassandra.Tests.Mapping
             Assert.AreEqual(color, decoded.Color);
         }
 
+        [TestCase("Crimson")]
+        [TestCase("Scarlet")]
+        public void EnumStringMapper_Should_Map_Every_Name_Of_Aliased_Values(string name)
+        {
+            Assert.AreEqual(AliasedColor.Crimson, EnumStringMapper<AliasedColor>.MapStringToEnum(name));
+            Assert.AreEqual(AliasedColor.Crimson, NullableEnumStringMapper<AliasedColor?>.MapStringToEnum(name));
+        }
+
         private static TResult TestGetFromDbConverter<TSource, TResult>(TSource value, bool compare = true)
         {
             var converter = new DefaultTypeConverter();
@@ -213,6 +221,12 @@ namespace Cassandra.Tests.Mapping
                 CollectionAssert.AreEqual((IEnumerable)value, (IEnumerable)convertedValue, new LooseComparer());
             }
             return convertedValue;
+        }
+
+        public enum AliasedColor
+        {
+            Crimson = 1,
+            Scarlet = 1
         }
 
         public class PaintUdt
