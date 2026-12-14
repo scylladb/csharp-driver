@@ -125,7 +125,7 @@ namespace Cassandra.Serialization
                     return _tupleSerializer.Deserialize((byte)version, buffer, offset, length, typeInfo);
             }
             //Unknown type, return the byte representation
-            return buffer;
+            return Utils.FromOffset(buffer, offset, length);
         }
 
         public Type GetClrType(ColumnTypeCode typeCode, IColumnInfo typeInfo)
