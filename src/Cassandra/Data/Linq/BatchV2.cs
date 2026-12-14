@@ -52,6 +52,10 @@ namespace Cassandra.Data.Linq
             }
             _batchScript.SetBatchType(_batchType);
             this.CopyQueryPropertiesTo(_batchScript);
+            if (Timestamp.HasValue)
+            {
+                _batchScript.SetTimestamp(Timestamp.Value);
+            }
             return AsyncRowSet.ToRowSetAsync(_session.ExecuteAsync(_batchScript, executionProfile, cancellationToken));
         }
 
