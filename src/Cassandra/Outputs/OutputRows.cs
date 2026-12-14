@@ -188,6 +188,7 @@ namespace Cassandra
                 case ColumnTypeCode.Inet:
                 case ColumnTypeCode.Custom:
                 case ColumnTypeCode.Decimal:
+                case ColumnTypeCode.Udt:
                     return new byte[length];
             }
             return reusableBuffer;
