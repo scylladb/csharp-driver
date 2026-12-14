@@ -148,5 +148,38 @@ namespace Cassandra.Tests
                 Assert.Null(activity);
             }
         }
+
+        [TestCase(1, "q0")]
+        [TestCase(5, "q0; q1; q2; q3; q4")]
+        [TestCase(10, "q0; q1; q2; q3; q4; q5; q6")]
+        public async Task OpenTelemetryRequestTrackerOnStartAsync_BatchStatement_DbQueryTextHonorsBatchChildStatementLimit(int limit, string expected)
+        {
+            using (var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == CassandraActivitySourceHelper.ActivitySourceName,
+                Sample = (ref ActivityCreationOptions<ActivityContext> options) => ActivitySamplingResult.AllDataAndRecorded
+            })
+            {
+                ActivitySource.AddActivityListener(listener);
+
+                var cassandraInstrumentationOptions = new CassandraInstrumentationOptions { IncludeDatabaseStatement = true, BatchChildStatementLimit = limit };
+                var requestTracker = new OpenTelemetryRequestTracker(cassandraInstrumentationOptions);
+                var batch = new BatchStatement();
+                for (var i = 0; i < 7; i++)
+                {
+                    batch.Add(new SimpleStatement($"q{i}"));
+                }
+                var requestTrackingInfo = new SessionRequestInfo(batch, null);
+
+                await requestTracker.OnStartAsync(requestTrackingInfo).ConfigureAwait(false);
+
+                requestTrackingInfo.Items.TryGetValue(OtelActivityKey, out object context);
+
+                var activity = context as Activity;
+
+                Assert.NotNull(activity);
+                Assert.AreEqual(expected, activity.Tags.FirstOrDefault(x => x.Key == DbQueryTextTag).Value);
+            }
+        }
     }
 }
