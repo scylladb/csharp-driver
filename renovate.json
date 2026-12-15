@@ -68,6 +68,13 @@
       "matchBaseBranches": ["master"]
     },
     {
+      "description": "Don't make lock file refreshes wait 7 days. uv already skips newer releases.",
+      "matchManagers": ["pep621"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "minimumReleaseAge": null,
+      "matchBaseBranches": ["master"]
+    },
+    {
       "description": "Allow only security updates on the 3.22 maintenance branch",
       "matchBaseBranches": ["branch-3.22"],
       "matchPackageNames": ["*"],

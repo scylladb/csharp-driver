@@ -19,7 +19,7 @@ all: dirhtml
 # Setup commands
 .PHONY: setupenv
 setupenv:
-	pip install -q uv
+	pip install -q --upgrade uv
 	@if command -v dotnet >/dev/null 2>&1; then \
 		echo "Installing docfx..."; \
 		dotnet tool update -g docfx; \
