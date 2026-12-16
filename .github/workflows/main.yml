@@ -66,7 +66,7 @@ jobs:
   # here, so depending on this instead of the full unit suite and examples build
   # keeps a short critical path while still failing fast on an unlinted tree.
   lint:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -81,7 +81,7 @@ jobs:
         run: make check
 
   release-tool-tests:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -106,7 +106,7 @@ jobs:
   # Run the net10 unit suite once here instead of repeating it in each
   # integration matrix leg.
   unit-tests:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -129,7 +129,7 @@ jobs:
         run: TARGET_FRAMEWORK=net10.0 make test-unit
 
   build-examples:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -162,7 +162,7 @@ jobs:
 
   integration-tests:
     needs: [lint]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     strategy:
       matrix:
@@ -318,7 +318,7 @@ jobs:
 
   cassandra-integration-tests:
     needs: [lint]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
 
     env:
