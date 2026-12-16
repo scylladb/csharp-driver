@@ -29,7 +29,8 @@ namespace Cassandra.Mapping.TypeConversion
 
         static NullableEnumStringMapper()
         {
-            StringToEnumCache = Enum.GetValues(Nullable.GetUnderlyingType(typeof(T))).Cast<T>().ToDictionary(val => val.ToString());
+            var enumType = Nullable.GetUnderlyingType(typeof(T));
+            StringToEnumCache = Enum.GetNames(enumType).ToDictionary(name => name, name => (T)Enum.Parse(enumType, name));
         }
 
         /// <summary>
