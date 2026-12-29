@@ -230,7 +230,7 @@ jobs:
 
   pre-release-integration:
     needs: prepare-target
-    uses: scylladb/csharp-driver-matrix/.github/workflows/driver-integration-matrix.yml@master
+    uses: scylladb/csharp-driver-matrix/.github/workflows/driver-integration-matrix.yml@4846d899191bd1222ecc8f7c7742a737f1c2be20 # master
     with:
       driver_ref: ${{ needs.prepare-target.outputs.target_commit }}
       driver_version: ${{ inputs.version }}
