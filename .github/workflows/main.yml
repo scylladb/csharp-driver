@@ -11,7 +11,6 @@ on:
       - "docs/**"
       - .github/workflows/docs-pages.yml
       - .github/workflows/docs-pr.yaml
-      - .github/workflows/package-validator-tests.yml
       - .github/workflows/coverage.yml
       - codecov.yml
       - build/validate-packages.py
@@ -34,7 +33,6 @@ on:
       - "docs/**"
       - .github/workflows/docs-pages.yml
       - .github/workflows/docs-pr.yaml
-      - .github/workflows/package-validator-tests.yml
       - .github/workflows/coverage.yml
       - codecov.yml
       - build/validate-packages.py
