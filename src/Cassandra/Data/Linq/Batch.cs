@@ -66,6 +66,7 @@ namespace Cassandra.Data.Linq
         public new Batch SetTimestamp(DateTimeOffset timestamp)
         {
             _timestamp = timestamp;
+            base.SetTimestamp(timestamp);
             return this;
         }
 
