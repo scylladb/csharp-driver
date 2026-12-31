@@ -337,6 +337,7 @@ namespace Cassandra.OpenTelemetry
                             sb.Append($"{stmt}");
                             first = false;
                         }
+                        i++;
                     }
 
                     str = sb.ToString();
