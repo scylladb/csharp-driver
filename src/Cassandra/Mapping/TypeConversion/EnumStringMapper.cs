@@ -29,7 +29,7 @@ namespace Cassandra.Mapping.TypeConversion
 
         static EnumStringMapper()
         {
-            StringToEnumCache = Enum.GetValues(typeof(T)).Cast<T>().ToDictionary(val => val.ToString());
+            StringToEnumCache = Enum.GetNames(typeof(T)).ToDictionary(name => name, name => (T)Enum.Parse(typeof(T), name));
         }
 
         /// <summary>
