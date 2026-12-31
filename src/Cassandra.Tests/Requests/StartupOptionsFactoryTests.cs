@@ -151,5 +151,64 @@ namespace Cassandra.Tests.Requests
                 factory.CreateStartupOptions(new ProtocolOptions(), null, false)
                        .ContainsKey(StartupOptionsFactory.UseMetadataIdOption));
         }
+
+        /// <summary>
+        /// ScyllaDB enables an extension when <c>STARTUP</c> names it and does not read the value (see
+        /// <c>process_startup</c> in <c>transport/server.cc</c>), so only the key is asserted.
+        /// </summary>
+        [Test]
+        public void Should_OptIntoLwtMarking_When_TheServerAdvertisedIt()
+        {
+            var factory = new StartupOptionsFactory(Guid.NewGuid(), null, null, new DriverConfigReporter(new TestConfigurationBuilder().Build()));
+            var lwtInfo = LwtInfo.ParseLwtInfo(new Dictionary<string, string[]>
+            {
+                { StartupOptionsFactory.LwtOption, new[] { "LWT_OPTIMIZATION_META_BIT_MASK=2147483648" } }
+            });
+            var supported = Mock.Of<ISupportedOptionsInitializer>(i => i.GetLwtInfo() == lwtInfo);
+
+            Assert.IsTrue(
+                factory.CreateStartupOptions(new ProtocolOptions(), supported, false)
+                       .ContainsKey(StartupOptionsFactory.LwtOption));
+        }
+
+        [Test]
+        public void Should_NotOptIntoLwtMarking_When_TheServerDidNotAdvertiseIt()
+        {
+            var factory = new StartupOptionsFactory(Guid.NewGuid(), null, null, new DriverConfigReporter(new TestConfigurationBuilder().Build()));
+            var supported = Mock.Of<ISupportedOptionsInitializer>(i => i.GetLwtInfo() == null);
+
+            Assert.IsFalse(
+                factory.CreateStartupOptions(new ProtocolOptions(), supported, false)
+                       .ContainsKey(StartupOptionsFactory.LwtOption));
+        }
+
+        [Test]
+        public void Should_OptIntoTabletRouting_Only_When_TheServerAdvertisedIt()
+        {
+            var factory = new StartupOptionsFactory(Guid.NewGuid(), null, null, new DriverConfigReporter(new TestConfigurationBuilder().Build()));
+
+            Assert.IsTrue(
+                factory.CreateStartupOptions(new ProtocolOptions(), StartupOptionsFactoryTests.WithTablets(true), false)
+                       .ContainsKey(StartupOptionsFactory.TabletsRoutingV1Option));
+            Assert.IsFalse(
+                factory.CreateStartupOptions(new ProtocolOptions(), StartupOptionsFactoryTests.WithTablets(false), false)
+                       .ContainsKey(StartupOptionsFactory.TabletsRoutingV1Option));
+            Assert.IsFalse(
+                factory.CreateStartupOptions(new ProtocolOptions(), Mock.Of<ISupportedOptionsInitializer>(), false)
+                       .ContainsKey(StartupOptionsFactory.TabletsRoutingV1Option),
+                "no tablet information at all");
+        }
+
+        private static ISupportedOptionsInitializer WithTablets(bool advertised)
+        {
+            var supported = new Dictionary<string, string[]>();
+            if (advertised)
+            {
+                supported.Add(StartupOptionsFactory.TabletsRoutingV1Option, new[] { string.Empty });
+            }
+
+            var tabletInfo = TabletInfo.ParseTabletInfo(supported);
+            return Mock.Of<ISupportedOptionsInitializer>(i => i.GetTabletInfo() == tabletInfo);
+        }
     }
 }
