@@ -48,7 +48,7 @@ concurrency:
 
 jobs:
   preflight:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       actions: read
@@ -99,7 +99,7 @@ jobs:
 
   prepare-target:
     needs: preflight
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     environment: release
     permissions:
@@ -237,7 +237,7 @@ jobs:
 
   docs-check:
     needs: prepare-target
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -319,7 +319,7 @@ jobs:
 
   package:
     needs: [preflight, prepare-target]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     environment: release
     permissions:
@@ -414,7 +414,7 @@ jobs:
   publish:
     if: ${{ !inputs.dry_run }}
     needs: [preflight, prepare-target, pre-release-integration, docs-check, package]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     environment: release
     permissions:
@@ -589,7 +589,7 @@ jobs:
 
   publish-docs:
     needs: publish
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
