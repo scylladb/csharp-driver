@@ -171,6 +171,27 @@ namespace Cassandra.Tests
             Assert.Throws<ArgumentOutOfRangeException>(() => duration.ToJavaDurationString());
         }
 
+        [TestCase("200000000y")]
+        [TestCase("178956970y8mo")]
+        [TestCase("400000000w")]
+        [TestCase("306783378w2d")]
+        [TestCase("-200000000y")]
+        [TestCase("P200000000Y")]
+        [TestCase("P400000000W")]
+        public void Parse_Should_Throw_When_Months_Or_Days_Overflow(string valueStr)
+        {
+            Assert.Throws<FormatException>(() => Duration.Parse(valueStr));
+        }
+
+        [TestCase("178956970y7mo", int.MaxValue, 0)]
+        [TestCase("2147483647mo", int.MaxValue, 0)]
+        [TestCase("306783378w1d", 0, int.MaxValue)]
+        [TestCase("-306783378w1d", 0, -int.MaxValue)]
+        public void Parse_Should_Accept_Largest_Months_And_Days(string valueStr, int months, int days)
+        {
+            Assert.AreEqual(new Duration(months, days, 0L), Duration.Parse(valueStr));
+        }
+
         [Test]
         public void ToTimeSpan_Should_Throw_For_Month_Not_Equals_To_Zero()
         {

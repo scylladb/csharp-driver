@@ -550,7 +550,7 @@ namespace Cassandra
             private Builder AddMonths(int order, string textValue, int monthsPerUnit)
             {
                 ValidateOrder(order);
-                var limit = (long.MaxValue - _months) / monthsPerUnit;
+                var limit = (int.MaxValue - _months) / monthsPerUnit;
                 var value = Convert.ToInt32(textValue);
                 if (value > limit)
                 {
@@ -565,7 +565,7 @@ namespace Cassandra
             private Builder AddDays(int order, string textValue, int daysPerUnit)
             {
                 ValidateOrder(order);
-                var limit = (long.MaxValue - _days) / daysPerUnit;
+                var limit = (int.MaxValue - _days) / daysPerUnit;
                 var value = Convert.ToInt32(textValue);
                 if (value > limit)
                 {
